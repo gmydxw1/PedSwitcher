@@ -1,0 +1,27 @@
+# PedSwitcher
+
+A [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) phone app for GTA VI: play as another ped, or copy a ped's clothes, body, head, walk or height onto Jason or Lucia.
+
+**Early release.** Make a manual save before playing as another ped. Some peds don't spawn yet.
+
+## Requirements
+- [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) 0.2.0 or newer
+- GTA VI PPSA38500, version 01.002.001 (other versions are refused for now)
+
+## Install
+Install it from the FruitBasket app on the in-game phone.
+
+Offline, or if you prefer: send `install-pedswap.elf` from [Releases](../../releases/latest) to port 9021 while FruitBasket is running. It installs PedSwitcher to the phone.
+
+## Saving as another ped
+While you play as another ped, autosaves are skipped. A save from the pause menu brings Jason or Lucia back for the save, then puts you back as the ped. You can turn this off in Settings; saves then happen as the ped.
+
+## Build
+```
+cd pedswap-app
+make FB=/path/to/FruitBasket release
+```
+Needs the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) and a FruitBasket checkout at `v0.2.0`.
+
+## License
+GPL-3.0
