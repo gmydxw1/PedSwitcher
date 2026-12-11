@@ -11,9 +11,8 @@ A [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) phone a
 </p>
 
 <p align="center">
-  <img src="docs/readme/sunset.jpg" alt="Playing as a ped in town at sunset" width="32%">
-  <img src="docs/readme/trailer.jpg" alt="Two peds by a trailer" width="32%">
-  <img src="docs/readme/woods.jpg" alt="Two peds in the woods" width="32%">
+  <img src="docs/readme/sunset.jpg" alt="Playing as a ped in town at sunset" width="48%">
+  <img src="docs/readme/woods.jpg" alt="Two peds in the woods" width="48%">
 </p>
 
 **Early release.** Make a manual save before playing as another ped. Some peds don't spawn yet.
