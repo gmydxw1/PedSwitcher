@@ -1,5 +1,5 @@
 """The README banner (docs/readme/banner.jpg): python3 build_banner.py
-Sources: in-game screenshots (1920x1080 copies of the PS5's 4K PNGs): the phone (menu.jpg) and the photo card (scene.jpg). The icon is drawn here.
+Sources: in-game screenshots (1920x1080 copies of the PS5's 4K PNGs): the phones (menu.jpg, look.jpg) and the framed photo (scene.jpg, also the background). The icon is drawn here.
 Made like FruitBasket's banner (github.com/hadobedo/FruitBasket, docs/readme/banner). Fonts: Barlow (SIL OFL 1.1, OFL.txt)."""
 from pathlib import Path
 
@@ -80,14 +80,21 @@ def photo_card(path, box, size, radius=34):   # an in-game photo (box measured o
     return card
 
 
-card = photo_card(HERE / "scene.jpg", (1330, 560, 2330, 1840), (500, 640))   # the two of them by the trailer
-card = card.rotate(-3, Image.Resampling.BICUBIC, expand=True)
-pos = (1040, 70)
+look = handset(HERE / "look.jpg", [(404, 120), (354, 450), (535, 475), (585, 129)])
+place_handset(banner, look, 262, -5, (1335, 425))
+place_handset(banner, menu, 280, 3, (1005, 395))
+
+# a framed portrait at the phones' lower left: the two of them by the trailer
+photo = photo_card(HERE / "scene.jpg", (1380, 600, 2280, 1725), (204, 255), radius=4)
+frame = Image.new("RGBA", (photo.width + 28, photo.height + 70))
+ImageDraw.Draw(frame).rounded_rectangle((0, 0, frame.width - 1, frame.height - 1), radius=8, fill="#f4f1ec")
+frame.alpha_composite(photo, (14, 14))
+frame = frame.rotate(7, Image.Resampling.BICUBIC, expand=True)
+pos = (748, 405)
 shadow = Image.new("RGBA", SIZE)
-shadow.paste((0, 0, 0, 185), (pos[0] + 2, pos[1] + 15, pos[0] + 2 + card.width, pos[1] + 15 + card.height), card.getchannel("A"))
-banner.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(18)))
-banner.alpha_composite(card, pos)
-place_handset(banner, menu, 270, 3, (930, 410))
+shadow.paste((0, 0, 0, 170), (pos[0] + 4, pos[1] + 14, pos[0] + 4 + frame.width, pos[1] + 14 + frame.height), frame.getchannel("A"))
+banner.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(14)))
+banner.alpha_composite(frame, pos)
 
 
 def draw_icon(n=94):   # two people, one in front: blue tile, white figures

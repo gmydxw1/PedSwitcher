@@ -1,7 +1,7 @@
 # PedSwitcher
 
 <p align="center">
-  <img src="docs/readme/banner.jpg" alt="PedSwitcher: the main menu on the GTA VI phone, next to two peds holding hands" width="100%">
+  <img src="docs/readme/banner.jpg" alt="PedSwitcher: the main menu and Change my look on the GTA VI phone, with a photo of two peds holding hands" width="100%">
 </p>
 
 A [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) phone app for GTA VI: play as another ped, or copy a ped's clothes, body, head, walk or height onto Jason or Lucia.
