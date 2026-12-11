@@ -10,6 +10,7 @@ import os, sys
 FB = os.environ.get('FB') or os.path.join(os.path.expanduser('~'), 'Projects/FruitBasket-hotswap')
 sys.path.insert(0, os.path.join(FB, 'sdk/layout'))
 from phonekit import App, look
+import phonekit.app as phonekit_app
 from phonekit.look import pt
 from phonekit.ui import *
 sys.path.insert(0, os.path.join(FB, 'apps'))
@@ -141,4 +142,5 @@ def settings():
                                          'Turning it off asks you to press twice.')], LP(), padding=0)
 
 if __name__ == '__main__':
+    phonekit_app.FB_VERSION = '0.2.0'  # app.json's minimum, independent of the SDK used to build
     app.main()
