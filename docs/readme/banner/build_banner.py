@@ -1,5 +1,5 @@
 """The README banner (docs/readme/banner.jpg): python3 build_banner.py
-Sources: in-game screenshots (1920x1080 copies of the PS5's 4K PNGs, phone held in hand). The icon is drawn here.
+Sources: in-game screenshots (1920x1080 copies of the PS5's 4K PNGs): the phone (menu.jpg) and the photo card (scene.jpg). The icon is drawn here.
 Made like FruitBasket's banner (github.com/hadobedo/FruitBasket, docs/readme/banner). Fonts: Barlow (SIL OFL 1.1, OFL.txt)."""
 from pathlib import Path
 
@@ -69,9 +69,26 @@ def label(draw, xy, text, size, color, weight="Regular"):
 
 banner = background()
 menu = handset(HERE / "menu.jpg", [(402, 121), (351, 455), (535, 479), (585, 130)])
-look = handset(HERE / "look.jpg", [(404, 120), (354, 450), (535, 475), (585, 129)])
-place_handset(banner, look, 262, -5, (1335, 425))
-place_handset(banner, menu, 280, 3, (1005, 395))
+
+
+def photo_card(path, box, size, radius=34):   # an in-game photo (box measured on the 4K original), rounded, with a shadow
+    im = Image.open(path).convert("RGB")
+    k = im.width / 3840
+    card = im.crop(tuple(round(v * k) for v in box)).resize(size, LANCZOS).convert("RGBA")
+    mask = Image.new("L", size); ImageDraw.Draw(mask).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255)
+    card.putalpha(mask)
+    return card
+
+
+card = photo_card(HERE / "scene.jpg", (1330, 560, 2330, 1840), (500, 640))   # the two of them by the trailer
+card = card.rotate(-3, Image.Resampling.BICUBIC, expand=True)
+pos = (1040, 70)
+shadow = Image.new("RGBA", SIZE)
+shadow.paste((0, 0, 0, 185), (pos[0] + 2, pos[1] + 15, pos[0] + 2 + card.width, pos[1] + 15 + card.height), card.getchannel("A"))
+banner.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(18)))
+banner.alpha_composite(card, pos)
+place_handset(banner, menu, 270, 3, (930, 410))
+
 
 def draw_icon(n=94):   # two people, one in front: blue tile, white figures
     k = 4; S = n * k
