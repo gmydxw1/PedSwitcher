@@ -1,5 +1,5 @@
 """The README banner (docs/readme/banner.jpg): python3 build_banner.py
-Sources: in-game screenshots (1920x1080 copies of the PS5's 4K PNGs): the phones (menu.jpg, look.jpg) and the framed photo (scene.jpg, also the background). The icon is drawn here.
+Sources: in-game screenshots (1920x1080 copies of the PS5's 4K PNGs): the phones (menu.jpg, look.jpg) and the framed photo (scene.jpg, also the background). The icon: pedswap-app/icon.png.
 Made like FruitBasket's banner (github.com/hadobedo/FruitBasket, docs/readme/banner). Fonts: Barlow (SIL OFL 1.1, OFL.txt)."""
 from pathlib import Path
 
@@ -97,23 +97,9 @@ banner.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(14)))
 banner.alpha_composite(frame, pos)
 
 
-def draw_icon(n=94):   # two people, one in front: blue tile, white figures
-    k = 4; S = n * k
-    icon = Image.new("RGBA", (S, S))
-    d = ImageDraw.Draw(icon)
-    top, bottom = np.array([77, 163, 255]), np.array([26, 94, 214])
-    for y in range(S): d.line((0, y, S, y), fill=tuple(int(v) for v in top + (bottom - top) * y / S))
-    def person(cx, cy, r, fill):
-        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
-        d.rounded_rectangle((cx - 1.9 * r, cy + 1.25 * r, cx + 1.9 * r, cy + 4.2 * r), radius=1.6 * r, fill=fill)
-    person(S * .62, S * .27, S * .11, (255, 255, 255, 150))
-    person(S * .42, S * .36, S * .13, (255, 255, 255, 255))
-    mask = Image.new("L", (S, S)); ImageDraw.Draw(mask).rounded_rectangle((0, 0, S - 1, S - 1), radius=22 * k, fill=255)
-    bg = Image.new("RGBA", (S, S)); bg.paste(icon, (0, 0), mask)
-    return bg.resize((n, n), LANCZOS)
-
-
-icon = draw_icon()
+icon = Image.open(ROOT / "pedswap-app/icon.png").convert("RGBA").resize((94, 94), LANCZOS)
+m = Image.new("L", icon.size); ImageDraw.Draw(m).rounded_rectangle((0, 0, 93, 93), radius=21, fill=255)
+icon.putalpha(Image.fromarray(np.minimum(np.asarray(icon.getchannel("A")), np.asarray(m))))
 banner.alpha_composite(icon, (100, 155))
 draw = ImageDraw.Draw(banner)
 label(draw, (96, 275), TITLE, 110, "#f7fbff", "SemiBold")
