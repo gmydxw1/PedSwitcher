@@ -1,6 +1,20 @@
 # PedSwitcher
 
+<p align="center">
+  <img src="docs/readme/banner.jpg" alt="PedSwitcher: the main menu and Change my look on the GTA VI phone" width="100%">
+</p>
+
 A [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) phone app for GTA VI: play as another ped, or copy a ped's clothes, body, head, walk or height onto Jason or Lucia.
+
+<p align="center">
+  <img src="docs/readme/run.gif" alt="Running around with a ped's walk" width="70%">
+</p>
+
+<p align="center">
+  <img src="docs/readme/sunset.jpg" alt="Playing as a ped in town at sunset" width="32%">
+  <img src="docs/readme/trailer.jpg" alt="Two peds by a trailer" width="32%">
+  <img src="docs/readme/woods.jpg" alt="Two peds in the woods" width="32%">
+</p>
 
 **Early release.** Make a manual save before playing as another ped. Some peds don't spawn yet.
 
