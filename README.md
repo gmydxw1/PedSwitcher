@@ -22,7 +22,8 @@ A [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) phone a
 - GTA VI PPSA38500, version 01.002.001 (other versions are refused for now)
 
 ## Install
-Install it from the FruitBasket app on the in-game phone.
+1. Install the latest [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest).
+2. Install PedSwitcher from Get Apps in FruitBasket.
 
 Offline, or if you prefer: send `install-pedswap.elf` from [Releases](../../releases/latest) to port 9021 while FruitBasket is running. It installs PedSwitcher to the phone.
 
