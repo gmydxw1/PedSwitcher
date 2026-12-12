@@ -18,7 +18,7 @@ A [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) phone a
 **Early release.** Make a manual save before playing as another ped. Some peds don't spawn yet.
 
 ## Requirements
-- [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) 0.2.0 or newer
+- [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) 0.2.5 or newer
 - GTA VI PPSA38500, version 01.002.001 (other versions are refused for now)
 
 ## Install
@@ -35,7 +35,7 @@ While you play as another ped, autosaves are skipped. A save from the pause menu
 cd pedswap-app
 make FB=/path/to/FruitBasket release
 ```
-Needs the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) and a FruitBasket checkout at `v0.2.0`.
+Needs the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) and a FruitBasket checkout at `v0.2.5`.
 
 ## License
 GPL-3.0
