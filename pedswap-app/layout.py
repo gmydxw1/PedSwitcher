@@ -10,8 +10,9 @@ from phonekit.ui import *
 sys.path.insert(0, os.path.join(FB, 'apps'))
 from author import ABOUT, CREDITS
 
-app = App(name='PedSwitcher', slug='pedswap', glyph='APP_ICON_CONTACTS_SMALL', about=ABOUT, credits=CREDITS, version='0.1.2', changes='Works with FruitBasket 0.2.3 (needs it)',
-          requires=[('FruitBasket 0.2.3 or newer', 'github.com/hadobedo/FruitBasket')],
+app = App(name='PedSwitcher', slug='pedswap', glyph='APP_ICON_CONTACTS_SMALL', icon=os.path.join(os.path.dirname(__file__), 'icon.png'),
+          about=ABOUT, credits=CREDITS, version='0.1.4', changes="Fixed copying a ped's look saying it couldn't confirm the new ped",
+          requires=[('FruitBasket 0.2.5 or newer', 'github.com/hadobedo/FruitBasket')],
           description="Copy another ped's look onto Jason or Lucia", **look.app_args())
 app.parents = {2: 1}
 look.use(app, {0: 'PedSwitcher', 1: 'Change my look', 2: 'Copy from'})

@@ -10,14 +10,8 @@ $(B)/$(APP).elf: private CFLAGS += -Dmain=phone_main
 $(B)/$(APP).elf: core.h cats.h peds.h ../pedswap/main.c $(wildcard ../pedswap/*.h) $(RT)/fbcode.h
 $(B)/app.json: $(FB)/apps/author.py
 
-# The store icon (FruitBasket's Get Apps and Installed lists): icon.png as a 128 x 128 BC7, rounded like the other
-# apps'. The home screen keeps the game's Contacts glyph: a custom home icon takes one of FruitBasket's four icon
-# textures, and those are all taken.
-$(B)/install_gen.h: $(B)/icon.bc7
-$(B)/inc_gen.h: | $(B)/app.json
-$(B)/icon.bc7: icon.png $(B)/app.json
-	mkdir -p $(B)
-	python3 -c "import sys; sys.path.insert(0, '$(SDK_DIR)/layout'); from phonekit import picture; open('$@', 'wb').write(picture.bc7(picture.load_rgba('$<', 128, 128, 0.22)))"
+# The icon (home screen and FruitBasket's lists) comes from layout.py's App(icon=...)
+$(B)/app.json: icon.png
 
 .PHONY: test
 test: $(B)/app_gen.h
