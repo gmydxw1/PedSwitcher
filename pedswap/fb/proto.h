@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define FB_VERSION  "0.2.0"
+#define FB_VERSION  "0.2.3"
 #ifndef FB_ROOT
 #define FB_ROOT     "/data/fruitbasket"
 #endif
@@ -37,6 +37,23 @@
 #define PH_VPAGES   16         // pages of a single-screen app (panels of one screen; PH_CAP_EXT hosts, else 8)
 #define PH_CAP_EXT  1          // ph_ack.caps: PH_INTS / PH_TEXTS / PH_MAXEV_ALL / PH_VPAGES / PH_I_PAGE as above (FruitBasket 0.2)
 
+// The control block phoned shares with its game hooks (ctl.inc) holds the native-call (NC) block, which payloads write
+// themselves. Its address is in FB_CTL_FILE ("ctl <hex address> <hex layout>\n", written at phoned start): read it with
+// fb_ctl() (fbcode.h) - never a fixed address. FruitBasket 0.2.2 and older had it at 0xE7C2000, which is the game's own
+// memory (issue #8); such a phoned writes no FB_CTL_FILE, so fb_ctl() is 0 there: make no native calls then.
+#define FB_CTL_FILE  FB_ROOT "/phoned/ctl"
+#define FB_NC_ARGS   0x650     // 16 x u64 arguments
+#define FB_NC_REQ    0xe40     // u32: 1 = call on the script thread (phone open), 4 = call with the phone closed too
+                               // (on the script NC_SID names, 0 any); phoned: 2 busy, 3 done (results in NC_RET)
+#define FB_NC_ARGC   0xe44     // u32
+#define FB_NC_FN     0xe48     // u64 the native's handler (or your code: rdi = its context {args, ret, u32 argc})
+#define FB_NC_RET    0xe50     // 3 x u64
+#define FB_NC_SID    0xe68     // u32 NCREQ 4 only on this script id (0: any)
+#define FB_NC_WHO    0xe6c     // u32 the script id the last NCREQ 4 call ran on
+#define FB_NC_VIA    0xe70     // u32 2 = the always-on hook ran the last call (clear it before NCREQ)
+#define FB_NC_BEAT   0xe74     // u32 +1 per pass through the always-on hook
+#define FB_NC_SEEN   0xe78     // 8 x u32 recent script ids (slot id & 7)
+
 enum { PH_REG = 1, PH_SCR, PH_INT, PH_TEXT, PH_PING, PH_BYE, PH_PIC, PH_CODE, PH_DATA, PH_CODEW, PH_RODATAW,   // app -> host
        PH_ACK = 16, PH_EVENT, PH_RESET, PH_CODEACK };                         // host -> app
 
@@ -59,6 +76,15 @@ struct ph_scr { struct ph_hdr h; uint32_t off, n; uint8_t data[PH_CHUNK]; };
 struct ph_int { struct ph_hdr h; uint8_t i, pad[3]; int32_t v; };
 struct ph_text { struct ph_hdr h; uint8_t i, pad[3]; char s[PH_TEXTLEN]; };
 struct ph_pic { struct ph_hdr h; uint8_t idx, gen, pad[2]; uint32_t off, n; uint8_t data[PH_CHUNK]; };   // gen: 0 = the registered image, 1.. = phone_picture()'s
+
+// Each receipt bit covers one complete chunk. The last chunk may be shorter.
+static inline int ph_pic_chunk_valid(const struct ph_pic *chunk, size_t received, uint32_t picture_size) {
+    const size_t header = offsetof(struct ph_pic, data);
+    if (received < header || chunk->off >= picture_size || chunk->off % PH_CHUNK) return 0;
+    const uint32_t remaining = picture_size - chunk->off;
+    const uint32_t expected = remaining < PH_CHUNK ? remaining : PH_CHUNK;
+    return chunk->n == expected && received - header >= expected;
+}
 struct ph_ack { struct ph_hdr h; uint32_t app_id; uint8_t have_screen, live, focused, open; uint32_t pics;   // pics: bit i = picture i arrived
                 uint32_t caps;      // PH_CAP_*: appended (an older host's ack ends before it: caps 0)
                 int32_t game; };    // the game's process id, 0: none (appended in 0.2.0; phone_game_pid, PHONE_EV_GAME)

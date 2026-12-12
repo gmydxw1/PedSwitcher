@@ -136,6 +136,7 @@ void app_tick(double now) {
     if (g_dirty) { render(); g_dirty = 0; }
     pthread_mutex_unlock(&g_mu);
     if (now - last > 3 && !g_busy) { last = now; kick(); }
+    { static double fb; if (now - fb > 3) { fb = now; phone_require(0, core_fb_ok()); } }   /* layout.py requires[0] */
 }
 /* held Left / Right speed up: 1, then 5, then 25 steps a press */
 static int accel(void) { int r = phone_repeat(); return r < 3 ? 1 : r < 10 ? 5 : 25; }

@@ -7,6 +7,7 @@ enum { CH_NONE, CH_LUCIA, CH_JASON, CH_ZACH, CORE_NEXT, CORE_BECOME, CORE_COPYNE
 enum { PART_WHOLE, PART_CLOTHES, PART_BODY, PART_HEAD, PART_WALK, PART_HEIGHT, NPARTS, PART_NONHEAD = NPARTS /* body + clothes (old screens) */ };
 int find_game(void);
 void core_init(FILE *log);
+int core_fb_ok(void); /* FruitBasket says where its native-call block is (0.2.3+, phoned/ctl) */
 int core_who(int *standin);
 void core_player_name(char *b, int n);
 int core_do(int action, int standin, int arg); /* arg: ped index (CORE_BECOME), or index | part << 16 (looks) */

@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/time.h>
 #include <sys/select.h>
 #include <stddef.h>
@@ -96,6 +97,16 @@ static inline int fb_rodata_write(const char *tag, uint64_t addr, const void *by
 // The game process phoned's last answer was for (0: none, or a phoned that doesn't say): a payload that keeps game
 // addresses compares it with the one it had (FruitBasket's apps: phone_game_pid, PHONE_EV_GAME)
 static inline int fb_game_pid(void) { return fb_game_seen_; }
+// The control block's address (proto.h FB_CTL_FILE): the native-call block is at fb_ctl() + FB_NC_*. 0 = a phoned
+// that doesn't say (0.2.2 or older: its block is the game's own memory - make no native calls), or none running.
+static inline uint64_t fb_ctl(void) {
+    char b[64] = {0}; int fd = open(FB_CTL_FILE, O_RDONLY); if (fd < 0) return 0;
+    ssize_t n = read(fd, b, sizeof b - 1); close(fd); if (n <= 4 || memcmp(b, "ctl ", 4)) return 0;
+    uint64_t a = 0; for (const char *c = b + 4 + (b[4] == '0' && (b[5] == 'x' || b[5] == 'X') ? 2 : 0); ; c++) {
+        int d = *c >= '0' && *c <= '9' ? *c - '0' : *c >= 'a' && *c <= 'f' ? *c - 'a' + 10 : *c >= 'A' && *c <= 'F' ? *c - 'A' + 10 : -1;
+        if (d < 0) break; a = a << 4 | (uint64_t)d; }
+    return a;
+}
 static inline const char *fb_code_err(int st) {
     switch (st) {
     case PH_CODE_OK: return "ok"; case PH_CODE_NOGAME: return "the game isn't running"; case PH_CODE_NOPOOL: return "no space (another game build, or for data: phoned's always-on hook isn't running)";

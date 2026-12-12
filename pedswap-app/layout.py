@@ -16,7 +16,8 @@ from phonekit.ui import *
 sys.path.insert(0, os.path.join(FB, 'apps'))
 from author import ABOUT, CREDITS
 
-app = App(name='PedSwitcher', slug='pedswap', glyph='APP_ICON_CONTACTS_SMALL', about=ABOUT, credits=CREDITS, version='0.1.1', changes='Its own icon in Get Apps and Installed',
+app = App(name='PedSwitcher', slug='pedswap', glyph='APP_ICON_CONTACTS_SMALL', about=ABOUT, credits=CREDITS, version='0.1.2', changes='Works with FruitBasket 0.2.3 (needs it)',
+          requires=[('FruitBasket 0.2.3 or newer', 'github.com/hadobedo/FruitBasket')],
           description='Play as another ped, or wear their look and stay yourself', **look.app_args())
 app.parents = {3: 1, 5: 2}   # the lists: Circle goes back one page (3: opened from Become, 5: from Change my look)
 look.use(app, {0: 'PedSwitcher', 1: 'Become a ped', 2: 'Change my look', 3: 'Peds A-Z', 4: 'Settings', 5: 'Copy from'})

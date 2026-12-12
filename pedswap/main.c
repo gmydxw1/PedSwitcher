@@ -17,23 +17,28 @@
 #include "final.h" /* look-finalize cave right after it */
 #include "fb/fbcode.h" /* FruitBasket 0.2 code space (copied from release-0.2.0: fbcode.h + proto.h) */
 
-#define NCREQ 0xE7C2E40ull
-#define NCARGC 0xE7C2E44ull
-#define NCFN 0xE7C2E48ull
-#define NCRET 0xE7C2E50ull
-#define FB_NCARGS 0xE7C2650ull
+/* FruitBasket's control block holds the native-call (NC) block: its address is in phoned/ctl (fb_ctl, fb/fbcode.h).
+ * FruitBasket 0.2.3 moved it: 0.2.2 and older had it at 0xE7C2000, which is the game's own memory (FruitBasket issue #8),
+ * so with no phoned/ctl (an older FruitBasket) pedswap makes no native calls at all. */
+static uint64_t g_ctl;
+static uint64_t ctl(void) { if (!g_ctl) g_ctl = fb_ctl(); return g_ctl; }
+#define NCREQ (ctl() + FB_NC_REQ)
+#define NCARGC (ctl() + FB_NC_ARGC)
+#define NCFN (ctl() + FB_NC_FN)
+#define NCRET (ctl() + FB_NC_RET)
+#define FB_NCARGS (ctl() + FB_NC_ARGS)
 /* FruitBasket 0.2.0 ("nc" in phoned/version): NCREQ 4 is served with the phone closed too, by a hook on PLAYER_PED_ID
  * (scripts call it every frame), on the script whose id is in NCSID (0: any). NCWHO: the script the last one ran on;
  * NCVIA: 2 once that hook ran it; NCBEAT: +1 per pass through the hook; NCSEEN: 8 recent script ids (slot id & 7) */
-#define NCSID 0xE7C2E68ull
-#define NCWHO 0xE7C2E6Cull
-#define NCVIA 0xE7C2E70ull
-#define NCBEAT 0xE7C2E74ull
-#define NCSEEN 0xE7C2E78ull
+#define NCSID (ctl() + FB_NC_SID)
+#define NCWHO (ctl() + FB_NC_WHO)
+#define NCVIA (ctl() + FB_NC_VIA)
+#define NCBEAT (ctl() + FB_NC_BEAT)
+#define NCSEEN (ctl() + FB_NC_SEEN)
 #define NC_ANY 0xFFFFFFFFu
 static uint32_t g_nc_pin;   /* nonzero: nc() asks for NCREQ 4 on this script (the phone may be closed) */
 static int g_nc_wait_ms = 20000;
-#define AIDX 0xE7C2F2Cull /* phoned call-ring index: climbs whenever the NT cave runs */
+#define AIDX (ctl() + 0xf2c) /* phoned call-ring index: climbs whenever the NT cave runs */
 #define NTCAVE 0x9369B00ull
 #define CAVE 0x936BCA0ull
 #define CAVE_END 0x936BF00ull
@@ -91,6 +96,7 @@ static void msleep(int ms) { struct timespec t = {ms / 1000, (ms % 1000) * 10000
 static void (*g_nc_idle)(void);
 static uint32_t (*g_nc_autopin)(void);   /* the app: a script to pin unpinned calls to (the phone closed, maybe the game paused) */   /* called while waiting for a call (the app's guard heartbeat: same thread, no other) */
 static int nc(const char *name, uint64_t fn, int argc, const uint64_t *args, uint64_t ret[3]) {
+    if (!ctl()) { LOG("%s: no native calls without FruitBasket 0.2.3 or newer (no %s)\n", name, FB_CTL_FILE); return -1; }
     uint32_t st = 0;
     for (int i = 0; i < 300; i++) {
         if (rd(NCREQ, &st, 4)) return -1;
@@ -473,7 +479,7 @@ static int do_snap(void) {
     LOG("snapshot %s\n", path);
     uint64_t pl = 0, gobj = 0, X = 0; uint32_t goff = 0, v = 0;
     rd(0xE0DBCB0ull, &pl, 8);
-    rd(0xE7C2708ull, &gobj, 8); rd(0xE7C2710ull, &goff, 4);
+    if (ctl()) { rd(ctl() + 0x708, &gobj, 8); rd(ctl() + 0x710, &goff, 4); }   /* phoned's GOBJ / GOFF */
     LOG("  player %#llx key %#x, GOBJ %#llx GOFF %#x\n", (unsigned long long)pl, ped_key(pl, &X, &v), (unsigned long long)gobj, goff);
     dumpreg(f, "player", pl, 0x3000);
     { uint64_t pp = 0, hh[2] = {0, 0}; char nm[16];
@@ -483,7 +489,7 @@ static int do_snap(void) {
         snprintf(nm, sizeof nm, "slot%d", i); dumpreg(f, nm, e, 0x3000); } }
     if (gobj) dumpreg(f, "gobj", gobj, 0x400);
     if (gobj) { uint64_t lst = 0; rd(gobj + goff + 8, &lst, 8); if (lst) dumpreg(f, "homelist", lst, 0x200); }
-    dumpreg(f, "fbblock", 0xE7C2600ull, 0xA00);
+    if (ctl()) dumpreg(f, "fbblock", ctl() + 0x600, 0xA00);
     dumpreg(f, "globals1", 0xE0DB000ull, 0x2000);
     dumpreg(f, "globals2", 0xC71F000ull, 0x1000);
     uint64_t sw = 0; rd(0xC71F340ull, &sw, 8); if (sw) dumpreg(f, "switchmgr", sw, 0x400);
@@ -801,6 +807,7 @@ int main(void) {
     if (!strcmp(cmd, "link")) { int r0 = do_link(); LOG("done (%d)\n", r0); return r0; }
     if (!strcmp(cmd, "unlink")) { int r0 = do_unlink(); LOG("done (%d)\n", r0); return r0; }
     if (!strcmp(cmd, "keys")) { int r0 = do_keys(); LOG("done (%d)\n", r0); return r0; } /* read-only */ /* read-only: no NC needed */
+    if (!ctl()) { LOG("no %s: FruitBasket 0.2.3 or newer is needed for native calls - stopping\n", FB_CTL_FILE); return 1; }
     /* phoned's NT cave serves the call block: it is live when its call-ring index climbs (~80/s in free roam) */
     uint32_t i0 = 0, i1 = 0;
     rd(AIDX, &i0, 4);

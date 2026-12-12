@@ -11,6 +11,7 @@
 #include <stdarg.h>
 #include "main.c"
 #include "core.h"
+int core_fb_ok(void) { return ctl() != 0; }
 #include "peds.h"
 #include "cats.h"
 #include "sid.h" /* the script-id cave (../pedswap/sid.asm) */
