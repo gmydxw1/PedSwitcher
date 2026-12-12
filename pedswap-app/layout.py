@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(FB, 'apps'))
 from author import ABOUT, CREDITS
 
 app = App(name='PedSwitcher', slug='pedswap', glyph='APP_ICON_CONTACTS_SMALL', icon=os.path.join(os.path.dirname(__file__), 'icon.png'),
-          about=ABOUT, credits=CREDITS, version='0.1.4', changes="Fixed copying a ped's look saying it couldn't confirm the new ped",
+          about=ABOUT, credits=CREDITS, version='0.1.4', changes="1401 peds in the list instead of 500, and copying a look works again",
           requires=[('FruitBasket 0.2.5 or newer', 'github.com/hadobedo/FruitBasket')],
           description="Copy another ped's look onto Jason or Lucia", **look.app_args())
 app.parents = {2: 1}

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4
+
+- **The list has 1401 peds now instead of 500!**
+- Fixed copying a ped's look saying it couldn't confirm the new ped
+- Become a ped is off for now, since the game could save with the wrong character
+
 ## 0.1.3
 
 - **PedSwitcher has its own icon on the phone's home screen now!** Needs FruitBasket 0.2.5, so update that too
