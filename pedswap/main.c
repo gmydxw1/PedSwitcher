@@ -15,7 +15,11 @@
 #include "spawn.h" /* the earlier cave image, accepted as already present */
 #include "cave.h"
 #include "final.h" /* look-finalize cave right after it */
-#include "fb/fbcode.h" /* FruitBasket 0.2 code space (copied from release-0.2.0: fbcode.h + proto.h) */
+#ifdef PEDCORE_LIB
+#include <fbcode.h> /* use the same SDK as the phone client */
+#else
+#include "fb/fbcode.h"
+#endif
 
 /* FruitBasket's control block holds the native-call (NC) block: its address is in phoned/ctl (fb_ctl, fb/fbcode.h).
  * FruitBasket 0.2.3 moved it: 0.2.2 and older had it at 0xE7C2000, which is the game's own memory (FruitBasket issue #8),

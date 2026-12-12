@@ -7,7 +7,7 @@ Texts (app.c render(), per page: the pages share one screen, so a page's texts a
 page 4: 0 the guard's On / Off, 1 its check, 2 status.
 INT(0): 1 while the list is up (its rows' Left / Right work only then)."""
 import os, sys
-FB = os.environ.get('FB') or os.path.join(os.path.expanduser('~'), 'Projects/FruitBasket-hotswap')
+FB = os.environ.get('FB') or os.path.join(os.path.expanduser('~'), 'Documents/PersonalProjects/GTA6/FruitBasket')
 sys.path.insert(0, os.path.join(FB, 'sdk/layout'))
 from phonekit import App, look
 import phonekit.app as phonekit_app
@@ -143,5 +143,5 @@ def settings():
                                          'Turning it off asks you to press twice.')], LP(), padding=0)
 
 if __name__ == '__main__':
-    phonekit_app.FB_VERSION = '0.2.0'  # app.json's minimum, independent of the SDK used to build
+    phonekit_app.FB_VERSION = '0.2.3'  # app.json's minimum, independent of the SDK used to build
     app.main()
