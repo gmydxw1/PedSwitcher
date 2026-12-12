@@ -4,7 +4,7 @@
 
 - **The list has 1401 peds now instead of 500!**
 - Fixed copying a ped's look saying it couldn't confirm the new ped
-- Become a ped is off for now, since the game could save with the wrong character
+- Become a ped and walk changes are off for now, since the game could save with the wrong character. Before updating, switch back to Jason or Lucia and reset your look with the old version
 
 ## 0.1.3
 
