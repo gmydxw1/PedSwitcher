@@ -297,29 +297,6 @@ static int player_ref(uint64_t P[2]) {
     P[0] = o[0]; P[1] = o[1];
     return 0;
 }
-/* Read the worker's completion while the exact request is still live (handle.md).
- * The ticket serial is unrelated to the ped's slot. Never guess after retirement. */
-static int completion(uint32_t ticket, uint32_t idx, uint64_t arch, struct ped *out) {
-    uint64_t hdr[6];
-    if (!pool(0xB5124C8ull, hdr)) return -1;
-    uint32_t stride = (uint32_t)hdr[1], count = hdr[1] >> 32, mask = (uint32_t)hdr[5];
-    if (stride < 0x5c8) return -1;
-    for (uint32_t i = 0; i < count; i++) {
-        uint64_t req = hdr[0] + (uint64_t)i * stride, flag = hdr[4] + 4ull * i;
-        uint32_t fl, t, model, h, check;
-        if (rd(flag, &fl, 4) || (fl & mask) != mask || rd(req, &t, 4) || t != ticket) continue;
-        if (rd(req + 0x43c, &model, 4) || model != idx || rd(req + 0x5c4, &h, 4)) return -1;
-        uint8_t status;
-        if (rd(req + 0x5c2, &status, 1)) return -1;
-        if (!(status & 0x40) || (h & 0x1ffff) == 0x1ffff) return 0;
-        struct ped p;
-        if (resolve(h, &p) != 1 || p.arch != arch || rd(req + 0x5c4, &check, 4) || check != h ||
-            rd(req, &check, 4) || check != ticket || rd(flag, &check, 4) || check != fl) return -1;
-        *out = p;
-        return 1;
-    }
-    return -1;
-}
 static uint32_t script_id(void) {
     uint64_t at = cave_place("ps.sid", sid_bin_len, SID_CAVE), o[3];
     if (cave_put("script-id", at, sid_bin, sid_bin_len, rebuild_old_bin, sizeof rebuild_old_bin) ||
@@ -379,6 +356,57 @@ static int model_req(const struct mdl *M, int op, uint64_t r[3]) {   /* op: 0 re
     uint64_t m = M->key; static const uint64_t H[3] = {H_REQUEST, H_RESIDENT, H_RELEASE};
     return nc(nm[op], H[op], 1, &m, r);
 }
+/* The live peds of archetype A, except the player: their handles (at most max). -1 if the pool can't be read. */
+static int peds_of(uint64_t A, uint32_t *out, int max, const float at[3], float *dist) {
+    uint64_t hdr[6], player = player_ent();
+    if (!pool(0xEB99518ull, hdr)) return -1;
+    uint32_t stride = (uint32_t)hdr[1], cnt = hdr[1] >> 32, mask = (uint32_t)hdr[5];
+    if (stride < 0xa0 || stride > 0x400) return -1;
+    uint8_t *all = malloc((size_t)cnt * stride);
+    uint32_t *fl = malloc((size_t)cnt * 4);
+    int n = -1;
+    if (all && fl && !rd(hdr[0], all, (size_t)cnt * stride) && !rd(hdr[4], fl, (size_t)cnt * 4)) {
+        n = 0;
+        for (uint32_t i = 0; i < cnt && n < max; i++) {
+            uint8_t *e = all + (size_t)i * stride;
+            uint64_t arch;
+            memcpy(&arch, e + 0x20, 8);
+            if ((fl[i] & mask) != mask || e[0x30] != 3 || arch != A || hdr[0] + (uint64_t)i * stride == player) continue;
+            memcpy(&out[n], e + 0x9c, 4);
+            if (dist) {
+                float px, py, pz; int16_t cx, cy;
+                memcpy(&px, e + 0x70, 4); memcpy(&py, e + 0x74, 4); memcpy(&pz, e + 0x78, 4);
+                memcpy(&cx, e + 0x7C, 2); memcpy(&cy, e + 0x7E, 2);
+                px += 32.0f * cx; py += 32.0f * cy;
+                dist[n] = sqrtf((px - at[0]) * (px - at[0]) + (py - at[1]) * (py - at[1]) + (pz - at[2]) * (pz - at[2]));
+            }
+            n++;
+        }
+    }
+    free(all); free(fl);
+    return n;
+}
+#define PEDS_MAX 256
+/* The ped our spawn made: of archetype A, not there before the spawn, within 25 m of where we asked. 1 found (exactly
+ * one), 0 not yet, -1 can't tell (unreadable, or more than one new candidate: never guess). */
+static int spawned_ped(uint64_t A, const uint32_t *before, int nb, const float at[3], struct ped *out) {
+    static uint32_t now[PEDS_MAX]; static float dist[PEDS_MAX];
+    int n = peds_of(A, now, PEDS_MAX, at, dist), found = 0;
+    if (n < 0) return -1;
+    uint32_t h = 0;
+    for (int i = 0; i < n; i++) {
+        int old = 0;
+        for (int k = 0; k < nb && !old; k++) old = before[k] == now[i];
+        if (old || dist[i] > 25.0f) continue;
+        h = now[i]; found++;
+    }
+    if (found > 1) { LOG("%d new peds of that model nearby, not guessing\n", found); return -1; }
+    if (!found) return 0;
+    struct ped p;
+    if (resolve(h, &p) != 1 || p.arch != A) return 0;
+    *out = p;
+    return 1;
+}
 static int spawn_model(struct recovery *r, int i, struct ped player, const uint64_t P[2]) {
     uint32_t idx;
     struct donor d = {0};
@@ -399,12 +427,16 @@ static int spawn_model(struct recovery *r, int i, struct ped player, const uint6
     if (!arch || !protagonist(player) || ent_pos(player.ent, pos) || nc("heading", H_HEADING, 2, P, o)) goto release;
     float hd = f32(o[0]), x = pos[0] - 2.0f * sinf(hd), y = pos[1] + 2.0f * cosf(hd);
     if (!(fabsf(x) < 32768 && fabsf(y) < 32768 && fabsf(pos[2]) < 32768)) goto release;
+    static uint32_t before[PEDS_MAX];
+    float at[3] = {x, y, pos[2]};
+    int nb = peds_of(arch, before, PEDS_MAX, NULL, NULL);
+    if (nb < 0 || nb >= PEDS_MAX) goto release;
     uint64_t args[4] = {idx, bits(x), bits(y), bits(pos[2])};
     if (nc("spawn", g_cave, 4, args, o)) goto release;
     d.ticket = (uint32_t)o[2];
     if (!d.ticket || d.ticket == UINT32_MAX) goto release;
-    for (int k = 0; k < 1000; k++) {
-        int done = completion(d.ticket, idx, arch, &d.ped);
+    for (int k = 0; k < 40; k++) {
+        int done = spawned_ped(arch, before, nb, at, &d.ped);
         if (done < 0) break;
         if (done > 0) {
             if (ref_of(d.ped, d.ref) || d.sid != script_id() || !other(d.ped)) break;
@@ -419,9 +451,9 @@ static int spawn_model(struct recovery *r, int i, struct ped player, const uint6
             result = 0;
             goto release;
         }
-        msleep(10);
+        msleep(250);
     }
-    LOG("spawn ticket %#x unconfirmed, leaving peds alone\n", d.ticket);
+    LOG("spawn ticket %#x: new ped not found, leaving peds alone\n", d.ticket);
 release:
     if (model_req(&M, 2, o)) { say("Couldn't confirm model release"); return -1; }
     return result;

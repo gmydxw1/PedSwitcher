@@ -10,7 +10,7 @@
 #define SLOT 0x10001
 static unsigned char mem[0x10000];
 static uint64_t player = PLAYER, unreadable;
-static int applies, claims, deletes, allocations, frees, requests, releases, change_t, survive;
+static int applies, claims, deletes, allocations, frees, requests, releases, change_t, survive, spawn_makes = 1;
 static const char *refuse = "";
 
 static void put(uint64_t at, uint64_t val, size_t n) {
@@ -69,7 +69,7 @@ static int nc(const char *name, uint64_t fn, int argc, const uint64_t *a, uint64
         break;
     }
     case G_MKREF: assert(argc == 3 && a[0] == DONOR && a[2] == HANDLE); o[0] = DONOR; o[1] = 27; o[2] = 1; break;
-    case 8: o[2] = TICKET; put(0x608, 0x20001, 4); break;
+    case 8: o[2] = TICKET; if (spawn_makes) put(0x608, 0x20001, 4); break;
     case 9: requests += a[1] == 0; releases += a[1] == 2; break;
     case H_STAGE_CAPT: case H_STAGE_RM: case H_STAGE_ADD: case H_LOOK_READY: case H_OWNED:
     case H_HEADING: case SID_CAVE: case 7: break;
@@ -119,11 +119,7 @@ int main(void) {
     reset.kind = CORE_RESET; clean.kind = CORE_CLEANUP;
     struct recovery r;
     struct ped p;
-    assert(completion(TICKET, 2, 200, &p) == 1 && p.ent == DONOR);
-    assert(completion(TICKET + 1, 2, 200, &p) < 0 && completion(TICKET, 1, 200, &p) < 0);
-    put(0x25c4, 0x1ffff, 4);
-    assert(!completion(TICKET, 2, 200, &p));
-    put(0x25c4, HANDLE, 4);
+    (void)p;
 
     assert(core_do(&reset) && !applies);
     assert(!mkdir(REC_FILE ".new", 0700));
@@ -136,9 +132,9 @@ int main(void) {
     refuse = "spawn";
     assert(core_do(&a) && requests == 2 && releases == 2 && !claims);
     refuse = "";
-    put(0x700, 0, 4);
+    put(0x608, 0, 4); spawn_makes = 0; /* the spawn makes no ped */
     assert(core_do(&a) && !claims && !deletes && releases == 3 && allocations == frees);
-    put(0x700, 1, 4);
+    spawn_makes = 1;
     survive = 1;
     assert(core_do(&a) && claims == 1 && deletes == 1 && !load_record(&r) && r.donor.ticket == TICKET);
     survive = 0;
@@ -187,6 +183,7 @@ int main(void) {
     assert(core_do(&a) && allocations == frees);
     a.start--;
     a.kind = CORE_COPYPED;
+    put(0x608, 0, 4); /* each spawn makes the donor anew */
     for (int i = 0; i < 50; i++) {
         a.part = i % 2 ? PART_WHOLE : PART_HEAD;
         assert(!core_do(&a) && !core_do(&reset) && allocations == frees && requests == releases);
