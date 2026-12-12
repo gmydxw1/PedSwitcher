@@ -2,7 +2,7 @@ BITS 64
 DEFAULT ABS
 ; pedswap spawn cave, called by FruitBasket's NC block on the script thread: rdi = native ctx
 ; args (8-byte slots): [0] streaming model index (u32), [1] X f32, [2] Y f32, [3] Z f32
-; ret: [2] lo u32 = spawn ticket (0 / -1 = failed). The ped is created later by a worker; pedswap then finds it in the pool and asks the ref cave for its reference.
+; ret: [2] lo u32 = spawn ticket (0 / -1 = failed). The ped is created later by a worker; only the ticket completion identifies the new ped.
 INIT    equ 0xC794E0        ; ped descriptor init
 CREATE  equ 0x2EF2290       ; create ped from descriptor -> pool handle
 MKREF   equ 0xC962F0        ; (entity, &ref16, 2)

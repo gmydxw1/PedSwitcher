@@ -1,5 +1,5 @@
-// pedswap: switch the player to Zach (cs_zach) and back, through FruitBasket's native-call (NC) block.
-// Command: /data/pedswap/cmd = "zach" (default) or "back". Log: /data/pedswap/pedswap.log.
+// Game access shared by the phone app and the standalone diagnostics.
+// Keep the standalone entry point read-only. It has no save or look recovery worker.
 #include <math.h>
 #include <ps5/kernel.h>
 #include <ps5/mdbg.h>
@@ -31,17 +31,6 @@ static uint64_t ctl(void) { if (!g_ctl) g_ctl = fb_ctl(); return g_ctl; }
 #define NCFN (ctl() + FB_NC_FN)
 #define NCRET (ctl() + FB_NC_RET)
 #define FB_NCARGS (ctl() + FB_NC_ARGS)
-/* FruitBasket 0.2.0 ("nc" in phoned/version): NCREQ 4 is served with the phone closed too, by a hook on PLAYER_PED_ID
- * (scripts call it every frame), on the script whose id is in NCSID (0: any). NCWHO: the script the last one ran on;
- * NCVIA: 2 once that hook ran it; NCBEAT: +1 per pass through the hook; NCSEEN: 8 recent script ids (slot id & 7) */
-#define NCSID (ctl() + FB_NC_SID)
-#define NCWHO (ctl() + FB_NC_WHO)
-#define NCVIA (ctl() + FB_NC_VIA)
-#define NCBEAT (ctl() + FB_NC_BEAT)
-#define NCSEEN (ctl() + FB_NC_SEEN)
-#define NC_ANY 0xFFFFFFFFu
-static uint32_t g_nc_pin;   /* nonzero: nc() asks for NCREQ 4 on this script (the phone may be closed) */
-static int g_nc_wait_ms = 20000;
 #define AIDX (ctl() + 0xf2c) /* phoned call-ring index: climbs whenever the NT cave runs */
 #define NTCAVE 0x9369B00ull
 #define CAVE 0x936BCA0ull
@@ -52,16 +41,13 @@ static int g_nc_wait_ms = 20000;
 #define H_RESIDENT 0x70A9020ull
 #define H_RELEASE 0x70A8E00ull
 #define H_PLAYERPED 0x707C1D0ull
-#define H_COORDS 0x6F5D2E0ull
 #define H_HEADING 0x6F5EAF0ull
-#define H_CHANGE 0x707C7A0ull
-
 #define ZACH32 0xE39D5458ull /* joaat("zach"): the character-table key the model natives take (Astra, modelid.md) */
 #define ZACH64 0x045AC109D9567A91ull
-#define ORIGF "/data/pedswap/original.bin"
 
 static FILE *g;
 static pid_t pid;
+static uint64_t game_start;
 #define LOG(...) (fprintf(g, __VA_ARGS__), fflush(g))
 
 static pid_t find(void) {
@@ -77,7 +63,8 @@ static pid_t find(void) {
             if (k->ki_structsize <= 0) break;
             p += k->ki_structsize;
             if (k->ki_pid > 0 && !strcmp(k->ki_comm, "eboot.bin")) { static pid_t seen; if (g && k->ki_pid != seen) { seen = k->ki_pid; LOG("eboot.bin pid %d (stat %d)\n", (int)k->ki_pid, (int)k->ki_stat); } if (k->ki_stat == 5 || (k->ki_flag & 0x2000)) { static pid_t ex; if (g && k->ki_pid != ex) { ex = k->ki_pid; LOG("eboot.bin pid %d is exiting: hands off\n", (int)k->ki_pid); } continue; }   /* zombie / P_WEXIT: never touch a closing game */
-                f = k->ki_pid; }
+                f = k->ki_pid;
+                game_start = (uint64_t)k->ki_start.tv_sec * 1000000 + k->ki_start.tv_usec; }
         }
     free(buf);
     return f;
@@ -97,8 +84,6 @@ static int wr(uint64_t a, const void *b, size_t n) {
 static void msleep(int ms) { struct timespec t = {ms / 1000, (ms % 1000) * 1000000L}; nanosleep(&t, NULL); }
 
 /* one native call on the script thread; ret gets NCRET's 3 slots. 0 = done */
-static void (*g_nc_idle)(void);
-static uint32_t (*g_nc_autopin)(void);   /* the app: a script to pin unpinned calls to (the phone closed, maybe the game paused) */   /* called while waiting for a call (the app's guard heartbeat: same thread, no other) */
 static int nc(const char *name, uint64_t fn, int argc, const uint64_t *args, uint64_t ret[3]) {
     if (!ctl()) { LOG("%s: no native calls without FruitBasket 0.2.3 or newer (no %s)\n", name, FB_CTL_FILE); return -1; }
     uint32_t st = 0;
@@ -113,21 +98,15 @@ static int nc(const char *name, uint64_t fn, int argc, const uint64_t *args, uin
     uint32_t c = argc;
     uint64_t z[3] = {0};
     if (wr(FB_NCARGS, a, sizeof a) || wr(NCARGC, &c, 4) || wr(NCFN, &fn, 8) || wr(NCRET, z, sizeof z)) { LOG("%s: write failed\n", name); return -1; }
-    uint32_t pin = g_nc_pin ? g_nc_pin : g_nc_autopin ? g_nc_autopin() : 0;
-    uint32_t a0 = 0, a1 = 0, req = pin ? 4 : 1;
-    if (pin) {   /* (NC_ANY: whichever script calls PLAYER_PED_ID next) */
-        uint32_t zero = 0, sid = pin == NC_ANY ? 0 : pin;
-        if (wr(NCSID, &sid, 4) || wr(NCVIA, &zero, 4)) { LOG("%s: NCSID write failed\n", name); return -1; }
-    }
+    uint32_t a0 = 0, a1 = 0, req = 1;
     rd(AIDX, &a0, 4);
     st = req; /* the trigger: one write, no read-back (the cave may already have moved it on to 2 or 3) */
     if (kernel_proc_copyin(pid, &st, (intptr_t)NCREQ, 4) && mdbg_copyin(pid, &st, (intptr_t)NCREQ, 4)) { LOG("%s: NCREQ write failed\n", name); return -1; }
-    for (int i = 0; i < g_nc_wait_ms / 10; i++) { /* 20 s: after a mid-game hot-swap the NT site has been seen to run only every few seconds */
+    for (int i = 0; i < 2000; i++) { /* 20 s: after a mid-game hot-swap the NT site has been seen to run only every few seconds */
         msleep(10);
-        if (g_nc_idle) g_nc_idle();
         if (rd(NCREQ, &st, 4)) return -1;
         if (st == 3) {
-            rd(NCRET, ret, 24);
+            if (rd(NCRET, ret, 24)) { LOG("%s: result unreadable\n", name); return -1; }
             rd(AIDX, &a1, 4);
             if (i > 20) LOG("%s: served after %d ms (AIDX %#x -> %#x)\n", name, (i + 1) * 10, a0, a1);
             LOG("%s -> %016llx %016llx %016llx\n", name, (unsigned long long)ret[0], (unsigned long long)ret[1], (unsigned long long)ret[2]);
@@ -157,39 +136,6 @@ static int model_index(uint64_t id, uint32_t *out) {
 static float f32(uint64_t v) { float f; uint32_t u = (uint32_t)v; memcpy(&f, &u, 4); return f; }
 static uint64_t bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 
-/* the original ped's ref, tagged with the game's pid: a ref from an earlier game session is ignored */
-static int load_orig(uint64_t o[2]) {
-    uint64_t b[3];
-    FILE *f = fopen(ORIGF, "rb");
-    if (!f) return -1;
-    size_t n = fread(b, 8, 3, f);
-    fclose(f);
-    if (n != 3 || b[2] != (uint64_t)pid) return -1;
-    o[0] = b[0]; o[1] = b[1];
-    return 0;
-}
-static void save_orig(const uint64_t o[2]) {
-    uint64_t old[2];
-    if (!load_orig(old)) { LOG("an original ped is already saved for this game (still swapped?) - keeping it\n"); return; }
-    uint64_t b[3] = {o[0], o[1], (uint64_t)pid};
-    FILE *f = fopen(ORIGF, "wb");
-    if (f) { fwrite(b, 8, 3, f); fclose(f); }
-}
-static int do_back(void) {
-    uint64_t o[2], r[3];
-    if (load_orig(o)) { LOG("no saved original ped for this game - nothing to switch back to\n"); return 1; }
-    uint64_t a[6] = {0, o[0], o[1], 0, 0, 0};
-    if (nc("CHANGE_PLAYER_PED (back)", H_CHANGE, 6, a, r)) return 1;
-    uint64_t p[3];
-    if (nc("PLAYER_PED_ID", H_PLAYERPED, 0, NULL, p) == 0 && p[0] == o[0] && p[1] == o[1]) {
-        LOG("back on the original ped\n");
-        remove(ORIGF);
-        return 0;
-    }
-    LOG("switch back not confirmed\n");
-    return 1;
-}
-/* read-only: the two model checks with the player's own model (loaded for sure) and Zach's, by 32- and 64-bit IDs */
 /* read-only: look 32-bit keys up in the model table at [0xB550480] the way 0x70A8CE0 does (no native call) */
 static int tbl_find(uint32_t key, uint64_t *val) {
     uint64_t t;
@@ -314,35 +260,6 @@ static uint64_t archetype(uint32_t value) {
     rd(base + (uint64_t)j * stride, &A, 8);
     return A;
 }
-/* the active ped with archetype A nearest to (x,y,z), not the player; 0 if none */
-static uint64_t find_ped(uint64_t A, float x, float y, float z, float *dist) {
-    uint64_t p, hdr[6], player = 0;
-    if (rd(0xEB99518ull, &p, 8) || !p || rd(p, hdr, sizeof hdr)) return 0;
-    rd(0xE0DBCB0ull, &player, 8);
-    uint32_t stride = (uint32_t)hdr[1], cnt = (uint32_t)(hdr[1] >> 32), mask = (uint32_t)hdr[5];
-    if (!stride || stride > 0x400 || !cnt || cnt > 0x20000) return 0;
-    uint8_t *all = malloc((size_t)cnt * stride);
-    uint32_t *fl = malloc((size_t)cnt * 4);
-    uint64_t best = 0;
-    float bd = 1e30f;
-    if (all && fl && !rd(hdr[0], all, (size_t)cnt * stride) && !rd(hdr[4], fl, (size_t)cnt * 4))
-        for (uint32_t i = 0; i < cnt; i++) {
-            uint8_t *e = all + (size_t)i * stride;
-            uint64_t ea = hdr[0] + (uint64_t)i * stride, arch;
-            memcpy(&arch, e + 0x20, 8);
-            if ((fl[i] & mask) != mask || e[0x30] != 3 || arch != A || ea == player) continue;
-            float px, py, pz; int16_t cx, cy;
-            memcpy(&px, e + 0x70, 4); memcpy(&py, e + 0x74, 4); memcpy(&pz, e + 0x78, 4);
-            memcpy(&cx, e + 0x7C, 2); memcpy(&cy, e + 0x7E, 2);
-            px += 32.0f * cx; py += 32.0f * cy;
-            float d = (px - x) * (px - x) + (py - y) * (py - y) + (pz - z) * (pz - z);
-            LOG("  Zach candidate slot %u at %.1f %.1f %.1f (%.1f m away)\n", i, (double)px, (double)py, (double)pz, (double)sqrtf(d));
-            if (d < bd) { bd = d; best = ea; }
-        }
-    free(all); free(fl);
-    if (dist) *dist = sqrtf(bd);
-    return best;
-}
 /* cave placement. Each cave is position-independent, so it can live anywhere the host gives it. When FruitBasket's
    phone_code_alloc ships, cave_place asks it per tag; until then the caves keep their fixed spots. */
 static uint64_t g_cave = CAVE, g_final_cave = FINAL_CAVE;   /* spawn+mkref image, finalize */
@@ -381,50 +298,9 @@ static int cave_put(const char *what, uint64_t at, const uint8_t *bin, unsigned 
     return 0;
 }
 static int ensure_cave(void) {
-    g_cave = cave_place("ps.spawn", cave_bin_len, CAVE);
+    g_cave = cave_place("ps.spawn2", cave_bin_len, CAVE);
     return cave_put("spawn", g_cave, cave_bin, cave_bin_len, spawn_bin, spawn_bin_len);
 }
-/* find Zach near (x,y,z) - waiting up to 5 s for the spawn worker - take his reference and switch to him */
-static int take_zach(uint32_t idx, float x, float y, float z, uint64_t m) {
-    uint64_t A = archetype(idx), r[3];
-    LOG("Zach archetype %#llx (registry value %#x)\n", (unsigned long long)A, idx);
-    if (!A) { LOG("no archetype for Zach - stopping\n"); return 1; }
-    uint64_t e = 0;
-    float d = 0;
-    for (int k = 0; k < 40; k++) { /* up to 10 s for the spawn worker; a far-away Zach (the story one) is not ours */
-        e = find_ped(A, x, y, z, &d);
-        if (e && d <= 25.0f) break;
-        msleep(250);
-    }
-    if (!e) { LOG("no Zach in the ped pool after 5 s\n"); return 1; }
-    if (d > 25.0f) { LOG("nearest Zach is %.1f m away - too far, stopping\n", (double)d); return 1; }
-    LOG("Zach entity %#llx, %.1f m from the spot\n", (unsigned long long)e, (double)d);
-    if (ensure_cave()) return 1;
-    uint64_t a2[2] = {e, A}, n[3];
-    if (nc("ref", G_MKREF, 2, a2, n)) return 1;
-    if (n[2] != 1 || (!n[0] && !n[1])) { LOG("no reference for Zach (status %llu)\n", (unsigned long long)n[2]); return 1; }
-    LOG("Zach ref %016llx %016llx\n", (unsigned long long)n[0], (unsigned long long)n[1]);
-    uint64_t sw[6] = {0, n[0], n[1], 0, 0, 0};
-    if (nc("CHANGE_PLAYER_PED", H_CHANGE, 6, sw, r)) return 1;
-    uint64_t p[3];
-    if (nc("PLAYER_PED_ID", H_PLAYERPED, 0, NULL, p) == 0 && p[0] == n[0] && p[1] == n[1]) LOG("you are Zach now\n");
-    else LOG("switch not confirmed\n");
-    nc("SET_MODEL_AS_NO_LONGER_NEEDED", H_RELEASE, 1, &m, r);
-    return 0;
-}
-/* switch to a Zach already in the world, nearest the player (no spawn) */
-static int do_switch(void) {
-    uint64_t o[3], a[3], c[3], m = ZACH32;
-    if (nc("PLAYER_PED_ID", H_PLAYERPED, 0, NULL, o) || (!o[0] && !o[1])) { LOG("no player ped\n"); return 1; }
-    save_orig(o);
-    a[0] = o[0]; a[1] = o[1]; a[2] = 1;
-    if (nc("coords", H_COORDS, 3, a, c)) return 1;
-    uint32_t idx;
-    if (model_index(ZACH64, &idx)) { LOG("Zach's streaming index not found\n"); return 1; }
-    nc("REQUEST_MODEL", H_REQUEST, 1, &m, a); /* balanced by the release in take_zach */
-    return take_zach(idx, f32(c[0]), f32(c[0] >> 32), f32(c[1]), m);
-}
-/* read-only: the current player's character key (0x707C8D0, slot [0]=0) */
 /* read-only: a ped's character key the way 0x707C8D0 computes it (0 = none); *xo = the per-ped link object */
 static uint32_t ped_key(uint64_t ent, uint64_t *xo, uint32_t *vo) {
     uint32_t H = 0, st = 0; uint64_t arr = 0, comp = 0, base = 0, mul = 0;
@@ -577,72 +453,6 @@ static int ensure_final(void) {
     g_final_cave = cave_place("ps.finalize", final_bin_len, FINAL_CAVE);
     return cave_put("finalize", g_final_cave, final_bin, final_bin_len, NULL, 0);
 }
-/* edit the player's look in a staging slot: capture it, remove items, add item|variant pairs, finalize, apply */
-static int edit_look(const uint32_t *rm, int nrm, const uint64_t *add, int nadd) {
-    uint64_t o[3], P[2], a[5];
-    if (ensure_final()) return 1;
-    if (nc("PLAYER_PED_ID", H_PLAYERPED, 0, NULL, o)) return 1;
-    P[0] = o[0]; P[1] = o[1];
-    if (nc("stage alloc", 0x6FAEFA0ull, 0, NULL, o)) return 1;
-    uint32_t h = (uint32_t)o[0];
-    if ((h & 0xffff) == 0xffff) { LOG("no staging slot\n"); return 1; }
-    int ok = 0;
-    a[0] = P[0]; a[1] = P[1]; a[2] = h;
-    if (nc("stage capture", 0x6FB2990ull, 3, a, o) || !(o[0] & 0xff)) { LOG("capture failed\n"); goto out; }
-    for (int i = 0; i < nrm; i++) { a[0] = h; a[1] = rm[i]; if (nc("stage remove", 0x6FB1940ull, 2, a, o) || !(o[0] & 0xff)) LOG("  remove %08x failed\n", rm[i]); }
-    for (int i = 0; i < nadd; i++) { a[0] = h; a[1] = add[i]; if (nc("stage add", 0x6FAF1D0ull, 2, a, o) || !(o[0] & 0xff)) LOG("  add %#llx failed\n", (unsigned long long)add[i]); }
-    a[0] = h;
-    if (nc("finalize", g_final_cave, 1, a, o) || !(o[0] & 0xff)) { LOG("finalize failed\n"); goto out; }
-    uint64_t S = 0xB506570ull + 0x80ull * (h & 0xffff), K = 0; uint32_t T = 0;
-    rd(S, &K, 8); rd(S + 8, &T, 4);
-    LOG("staged request %#llx/%#x\n", (unsigned long long)K, T);
-    uint64_t q[2] = {K, T};
-    for (int k = 0; k < 40; k++) { if (nc("look ready?", 0x6FADD30ull, 2, q, o)) goto out; if (o[0] & 0xff) { ok = 1; break; } msleep(250); }
-    if (!ok) { LOG("staged look never became ready\n"); goto out; }
-    a[0] = P[0]; a[1] = P[1]; a[2] = K; a[3] = T; a[4] = 0;
-    if (nc("apply look", 0x6FACBF0ull, 5, a, o)) { ok = 0; goto out; }
-    LOG("apply returned %#llx\n", (unsigned long long)o[0]);
-out:
-    a[0] = h;
-    nc("stage release", 0x6FAEEA0ull, 1, a, o);
-    msleep(2000);
-    do_look();
-    return ok ? 0 : 1;
-}
-/* the respawn hybrid: Jason's look minus his clothing, plus Zach's (items read live 2026-12-10, look-2.txt) */
-static int do_hybrid(void) {
-    static const uint32_t rm[] = {0x8459f6c8, 0x683e9b0a, 0xfa813907, 0xfd3a4de7, 0xf454bfe1, 0x83c4954b};
-    static const uint64_t add[] = {0xf20dcd5a | (0x44e21c90ull << 32), 0x886fa24f | (0x44e21c90ull << 32), 0x5fa42700 | (0x44e21c90ull << 32),
-                                   0x60de43bd | (0x4720ae8eull << 32), 0x551843d6 | (0x44e21c90ull << 32), 0xe7c9e641 | (0x44e21c90ull << 32),
-                                   0xf808ca61 | (0x44e21c90ull << 32)};
-    return edit_look(rm, 6, add, 7);
-}
-/* apply the look (slot 07 layer 0 request) of protagonist pool slot `src` to the player: [P,K,T,0] via 0x6FACBF0 */
-static int do_lookfrom(int src) {
-    uint64_t pl = 0, pp = 0, hh[2] = {0, 0};
-    rd(0xE0DBCB0ull, &pl, 8); rd(0xEB99518ull, &pp, 8); if (pp) rd(pp, hh, sizeof hh);
-    if (!hh[0]) return 1;
-    uint64_t e = hh[0] + (uint64_t)src * (uint32_t)hh[1];
-    uint32_t H = 0, st = 0, nl = 0; uint64_t arr = 0, comp = 0, base = 0, mul = 0, lp = 0, L = 0, K = 0; uint32_t T = 0;
-    rd(e + 0x9c, &H, 4); rd(0xE0ECE4Cull, &st, 4); rd(0xE0ECE58ull, &arr, 8); rd(0xE0ECE68ull, &comp, 8);
-    uint16_t c = 0xffff; rd(arr + 2ull * ((H & 0x1ffff) * st + 7), &c, 2);
-    if (c == 0xffff) { LOG("source has no slot 07\n"); return 1; }
-    rd(comp + 0x70, &base, 8); rd(comp + 0x78, &mul, 8);
-    uint64_t C = c * mul + base;
-    rd(C + 0x154, &nl, 4); rd(C + 0x158, &lp, 8); if (lp) rd(lp, &L, 8); if (L) { rd(L + 0x3e0, &K, 8); rd(L + 0x3e8, &T, 4); }
-    LOG("source slot %d %#llx: %u layers, request %#llx/%#x\n", src, (unsigned long long)e, nl, (unsigned long long)K, T);
-    if (!K) return 1;
-    uint64_t q[2] = {K, T}, o[3];
-    if (nc("look ready?", 0x6FADD30ull, 2, q, o)) return 1;
-    if (!(o[0] & 0xff)) { LOG("not ready\n"); return 1; }
-    if (nc("PLAYER_PED_ID", H_PLAYERPED, 0, NULL, o)) return 1;
-    uint64_t a[5] = {o[0], o[1], K, T, 0};
-    if (nc("apply look", 0x6FACBF0ull, 5, a, o)) return 1;
-    LOG("apply returned %#llx\n", (unsigned long long)o[0]);
-    msleep(3000);
-    do_look();
-    return 0;
-}
 /* read-only: every active ped with Zach's model, with its distance from the player */
 static int do_zachs(void) {
     uint32_t idx; if (model_index(ZACH64, &idx)) return 1;
@@ -672,57 +482,6 @@ static int do_look(void) {
     if (hh[0]) { look_of("slot0", hh[0]); look_of("slot1", hh[0] + (uint32_t)hh[1]); }
     return 0;
 }
-/* the per-handle link slot (u16) that 0xA1F250 reads for a ped */
-static uint64_t link_slot(uint64_t ent) {
-    uint32_t H = 0, st = 0; uint64_t arr = 0;
-    if (rd(ent + 0x9c, &H, 4) || (H & 0x3e0000) != 0x60000) return 0;
-    rd(0xE0ECE4Cull, &st, 4); rd(0xE0ECE58ull, &arr, 8);
-    return arr ? arr + 2ull * ((H & 0x1ffff) * st + 0x30) : 0;
-}
-static float ped_dist(uint64_t a, uint64_t b) {
-    float p[2][3]; int16_t c[2][2];
-    uint64_t e[2] = {a, b};
-    for (int i = 0; i < 2; i++) { rd(e[i] + 0x70, p[i], 12); rd(e[i] + 0x7c, c[i], 4); p[i][0] += 32.0f * c[i][0]; p[i][1] += 32.0f * c[i][1]; }
-    float dx = p[0][0] - p[1][0], dy = p[0][1] - p[1][1], dz = p[0][2] - p[1][2];
-    return sqrtf(dx * dx + dy * dy + dz * dz);
-}
-/* give the current (non-protagonist) player the character link of the protagonist standing nearest (the one we switched
- * away from), so character systems (the phone) treat it as that protagonist; the old value goes to /data/pedswap/link.bin */
-static int do_link(void) {
-    uint64_t pl = 0, X; uint32_t v;
-    rd(0xE0DBCB0ull, &pl, 8);
-    if (ped_key(pl, &X, &v)) { LOG("the player already has a character link - nothing to do\n"); return 1; }
-    uint64_t p, hdr[2];
-    rd(0xEB99518ull, &p, 8); rd(p, hdr, sizeof hdr);
-    uint64_t best = 0; float bd = 1e30f;
-    for (int i = 0; i < 2; i++) { /* the two protagonists sit in the first pool slots */
-        uint64_t e = hdr[0] + (uint64_t)i * (uint32_t)hdr[1];
-        if (e == pl || !ped_key(e, &X, &v)) continue;
-        float d = ped_dist(e, pl);
-        LOG("  protagonist slot %d %#llx key %#x, %.1f m away\n", i, (unsigned long long)e, ped_key(e, &X, &v), (double)d);
-        if (d < bd) { bd = d; best = e; }
-    }
-    if (!best || bd > 30.0f) { LOG("no protagonist within 30 m - stopping\n"); return 1; }
-    uint64_t src = link_slot(best), dst = link_slot(pl);
-    uint16_t c = 0xffff, old = 0;
-    if (!src || !dst || rd(src, &c, 2) || rd(dst, &old, 2) || c == 0xffff) { LOG("link slots unreadable\n"); return 1; }
-    FILE *f = fopen("/data/pedswap/link.bin", "wb");
-    if (f) { uint64_t b[3] = {dst, old, (uint64_t)pid}; fwrite(b, 8, 3, f); fclose(f); }
-    if (wr(dst, &c, 2)) { LOG("link write failed\n"); return 1; }
-    LOG("player link slot %#llx: %#x -> %#x (from %#llx); player key now %#x\n", (unsigned long long)dst, old, c, (unsigned long long)best, ped_key(pl, &X, &v));
-    return 0;
-}
-static int do_unlink(void) {
-    uint64_t b[3];
-    FILE *f = fopen("/data/pedswap/link.bin", "rb");
-    if (!f || fread(b, 8, 3, f) != 3 || b[2] != (uint64_t)pid) { if (f) fclose(f); LOG("no link saved for this game\n"); return 1; }
-    fclose(f);
-    uint16_t old = (uint16_t)b[1];
-    if (wr(b[0], &old, 2)) { LOG("unlink write failed\n"); return 1; }
-    remove("/data/pedswap/link.bin");
-    LOG("player link restored to %#x\n", old);
-    return 0;
-}
 static int do_key(void) {
     uint64_t z = 0, r[3];
     if (nc("character key", 0x707C8D0ull, 1, &z, r)) return 1;
@@ -732,122 +491,29 @@ static int do_key(void) {
     LOG("player entity %#llx handle %#x\n", (unsigned long long)pl, h);
     return 0;
 }
-static int do_zach(void) {
-    uint64_t r[3], a[6];
-    uint64_t m = ZACH32;
-    uint32_t idx0 = 0;
-    LOG("Zach streaming index: %s %u\n", model_index(ZACH64, &idx0) ? "not found" : "", idx0);
-    /* the request belongs to whichever script runs the notice native: repeat it every 2 s in case that script's
-     * requests are dropped, and count them so each one is released */
-    int nreq = 0, ready = 0;
-    for (int i = 0; i < 60 && !ready; i++) {
-        if (i % 4 == 0 && nc("REQUEST_MODEL", H_REQUEST, 1, &m, r) == 0) nreq++;
-        uint64_t r2[3] = {0};
-        if (nc("model resident?", H_RESIDENT, 1, &m, r)) break;
-        nc("model valid/loaded (8CE0)?", 0x70A8CE0ull, 1, &m, r2);
-        ready = (r[0] & 0xff) != 0;
-        if (!ready) msleep(500);
-    }
-    if (!ready) {
-        LOG("Zach's model did not load in 30 s (%d requests)\n", nreq);
-        for (int k = 0; k < nreq; k++) nc("SET_MODEL_AS_NO_LONGER_NEEDED", H_RELEASE, 1, &m, r);
-        return 1;
-    }
-    for (int k = 1; k < nreq; k++) nc("SET_MODEL_AS_NO_LONGER_NEEDED", H_RELEASE, 1, &m, r); /* keep one */
-    uint64_t o[3];
-    if (nc("PLAYER_PED_ID", H_PLAYERPED, 0, NULL, o) || (!o[0] && !o[1])) { LOG("no player ped\n"); return 1; }
-    save_orig(o);
-    uint64_t c[3], h[3];
-    a[0] = o[0]; a[1] = o[1]; a[2] = 1;
-    if (nc("coords", H_COORDS, 3, a, c)) return 1;
-    if (nc("heading", H_HEADING, 2, a, h)) return 1;
-    float x = f32(c[0]), y = f32(c[0] >> 32), z = f32(c[1]), hd = f32(h[0]);
-    LOG("player at %.2f %.2f %.2f heading %.3f rad\n", (double)x, (double)y, (double)z, (double)hd);
-    if (!(fabsf(x) < 32768 && fabsf(y) < 32768 && fabsf(z) < 32768) || (x == 0 && y == 0)) { LOG("position looks wrong - stopping\n"); return 1; }
-    float X = x - 2.0f * sinf(hd), Y = y + 2.0f * cosf(hd), Z = z;
-    uint32_t idx;
-    if (model_index(ZACH64, &idx)) { LOG("Zach's streaming index not found\n"); return 1; }
-    LOG("Zach streaming index %u, spawning at %.2f %.2f %.2f\n", idx, (double)X, (double)Y, (double)Z);
-    if (ensure_cave()) return 1;
-    uint64_t s[4] = {idx, bits(X), bits(Y), bits(Z)}, n[3];
-    if (nc("spawn", g_cave, 4, s, n)) return 1;
-    uint32_t T = (uint32_t)n[2];
-    if (T == 0 || T == 0xFFFFFFFFu) { LOG("spawn refused (ticket %#x)\n", T); return 1; }
-    LOG("spawn queued (ticket %#x)\n", T);
-    return take_zach(idx, X, Y, Z, m);
-}
 #ifndef PEDCORE_LIB /* the app (../pedswap-app) includes this file for its functions */
 int main(void) {
     mkdir("/data/pedswap", 0777);
     g = fopen("/data/pedswap/pedswap.log", "a");
     if (!g) return 1;
-    char cmd[16] = "zach";
+    char cmd[16] = "";
     FILE *c = fopen("/data/pedswap/cmd", "r");
-    if (c) { if (fscanf(c, "%15s", cmd) != 1) strcpy(cmd, "zach"); fclose(c); }
+    if (c) { fscanf(c, "%15s", cmd); fclose(c); }
     time_t t = time(NULL);
     LOG("---- pedswap %s at %s", cmd, ctime(&t));
     pid = find();
-    int onload = !strcmp(cmd, "onload");
-    if (onload) {
-        /* one-shot: wait for the next game, give it 90 s (the world, and FruityFish's 60 s attach), then become Zach */
-        LOG("onload: waiting for the game\n");
-        for (int k = 0; k < 1200 && pid <= 0; k++) { msleep(1000); pid = find(); }
-        if (pid <= 0) { LOG("onload: no game in 20 min - giving up\n"); return 1; }
-        LOG("onload: game pid %d - waiting 90 s\n", (int)pid);
-        msleep(90000);
-        if (find() != pid) { LOG("onload: the game went away - giving up\n"); return 1; }
-        strcpy(cmd, "zach");
-    }
     if (pid <= 0) { LOG("game not running\n"); return 1; }
-    if (!strcmp(cmd, "tprobe")) { int r0 = do_tprobe(); LOG("done (%d)\n", r0); } /* read-only: no NC needed */
-    if (!strcmp(cmd, "pool")) { int r0 = do_pool(); LOG("done (%d)\n", r0); }
+    LOG("game start %llu\n", (unsigned long long)game_start);
+    if (!strcmp(cmd, "tprobe")) { int r0 = do_tprobe(); LOG("done (%d)\n", r0); return r0; } /* read-only: no NC needed */
+    if (!strcmp(cmd, "pool")) { int r0 = do_pool(); LOG("done (%d)\n", r0); return r0; }
     if (!strcmp(cmd, "snap")) { int r0 = do_snap(); LOG("done (%d)\n", r0); return r0; } /* read-only */
     if (!strcmp(cmd, "zachs")) { int r0 = do_zachs(); LOG("done (%d)\n", r0); return r0; } /* read-only */
     if (!strcmp(cmd, "look")) { int r0 = do_look(); LOG("done (%d)\n", r0); return r0; } /* read-only */
-    if (!strcmp(cmd, "hybrid")) { int r0 = do_hybrid(); LOG("done (%d)\n", r0); return r0; }
-    if (!strcmp(cmd, "lookJ")) { int r0 = do_lookfrom(1); LOG("done (%d)\n", r0); return r0; }
-    if (!strcmp(cmd, "lookL")) { int r0 = do_lookfrom(0); LOG("done (%d)\n", r0); return r0; }
     if (!strcmp(cmd, "comps")) { int r0 = do_comps(); LOG("done (%d)\n", r0); return r0; } /* read-only */
-    if (!strcmp(cmd, "link")) { int r0 = do_link(); LOG("done (%d)\n", r0); return r0; }
-    if (!strcmp(cmd, "unlink")) { int r0 = do_unlink(); LOG("done (%d)\n", r0); return r0; }
     if (!strcmp(cmd, "keys")) { int r0 = do_keys(); LOG("done (%d)\n", r0); return r0; } /* read-only */ /* read-only: no NC needed */
-    if (!ctl()) { LOG("no %s: FruitBasket 0.2.3 or newer is needed for native calls - stopping\n", FB_CTL_FILE); return 1; }
-    /* phoned's NT cave serves the call block: it is live when its call-ring index climbs (~80/s in free roam) */
-    uint32_t i0 = 0, i1 = 0;
-    rd(AIDX, &i0, 4);
-    i1 = i0;
-    for (int k = 0; k < 20 && i1 == i0; k++) { msleep(200); rd(AIDX, &i1, 4); }
-    LOG("phoned AIDX %#x -> %#x (up to 4 s)\n", i0, i1);
-    if (i1 == i0) {
-        /* AIDX may not move in every phoned build: a harmless call answers the question directly */
-        uint64_t t3[3];
-        if (strcmp(cmd, "tprobe") && strcmp(cmd, "pool") && nc("PLAYER_PED_ID (liveness)", H_PLAYERPED, 0, NULL, t3) == 0) LOG("the call block answers - going on\n");
-        else { LOG("FruitBasket's call block is not running in this game (phoned not hooked?) - stopping\n"); return 1; }
-    }
-    if (onload) {
-        /* in the world: the player ped answers with a sane position (retry for up to 3 min) */
-        for (int k = 0; k < 36; k++) {
-            uint64_t o[3], a3[3], c3[3];
-            if (nc("PLAYER_PED_ID", H_PLAYERPED, 0, NULL, o) == 0 && (o[0] || o[1])) {
-                a3[0] = o[0]; a3[1] = o[1]; a3[2] = 1;
-                if (nc("coords", H_COORDS, 3, a3, c3) == 0) {
-                    float x = f32(c3[0]), y = f32(c3[0] >> 32);
-                    if ((x != 0 || y != 0) && fabsf(x) < 32768 && fabsf(y) < 32768) break;
-                }
-            }
-            msleep(5000);
-        }
-    }
-    if (!strcmp(cmd, "rebind")) {
-        /* back to the protagonist and straight to Zach again: the switch then binds Zach's inventory by the character
-         * link he now carries (link) */
-        int r0 = do_back();
-        if (!r0) r0 = do_switch();
-        LOG("done (%d)\n", r0);
-        return r0;
-    }
-    int r = !strcmp(cmd, "back") ? do_back() : !strcmp(cmd, "tprobe") ? 0 : !strcmp(cmd, "pool") ? 0 : !strcmp(cmd, "probe") ? do_probe() : !strcmp(cmd, "switch") ? do_switch() : !strcmp(cmd, "key") ? do_key() : do_zach();
-    LOG("done (%d)\n", r);
-    return r;
+    if (!strcmp(cmd, "probe")) return do_probe();
+    if (!strcmp(cmd, "key")) return do_key();
+    LOG("Stand-ins unavailable. Use Change my look on the phone.\n");
+    return 1;
 }
 #endif
