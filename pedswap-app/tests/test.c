@@ -226,6 +226,7 @@ int main(void) {
     struct action w = a;
     w.kind = CORE_COPYNEAR; w.part = PART_WALK; w.donor = (struct ped){DONOR, 200, HANDLE};
     assert(!core_do(&w) && walk_of(w.player) == WALK_Z && !load_record(&r) && r.walk == WALK_J);
+    assert(!core_do(&w) && !strcmp(g_msg, "You already walk like them"));
     assert(!core_do(&reset) && walk_of(w.player) == WALK_J && !load_record(&r) && !r.walk && !r.player.ent);
     walk_ignored = 1;   /* the game doesn't take it: the request is withdrawn */
     assert(core_do(&w) && walk_of(w.player) == WALK_J && strstr(g_msg, "didn't take"));

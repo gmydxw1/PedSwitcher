@@ -714,11 +714,12 @@ static uint32_t walk_of(struct ped p) {
         rd(C + LOCO_DEFAULT, &pending, 1) || pending || !want || want != got) return 0;
     return got;
 }
+static int g_walk_same;   /* the last copy found the same walk already in use */
 static int set_walk(struct ped p, const uint64_t P[2], uint32_t k) {
     uint64_t C = loco(p);
     uint32_t was = walk_of(p);
     if (!C || !was || !k || !still_player(p, P)) { say("Can't read your walk right now"); return -1; }
-    if (was == k) return 0;
+    if ((g_walk_same = was == k)) return 0;
     g_edit_sent = 1;
     if (wr(C + LOCO_WANT, &k, 4)) { say("Couldn't change the walk"); return -1; }
     for (int i = 0; i < 20 && protagonist(p); i++) {
@@ -811,7 +812,7 @@ static int do_action(const struct action *a) {
     int first = a->part == PART_HEIGHT ? !r.height : a->part == PART_WALK ? !r.walk : r.original == NOSTAGE;
     r.player = a->player;
     if (a->part == PART_HEIGHT ? keep_height(&r) : a->part == PART_WALK ? keep_walk(&r) : keep_orig(&r, P)) return -1;
-    g_edit_sent = 0;
+    g_edit_sent = g_walk_same = 0;
     int rc = copy(&r, a, P);
     if (rc && first && !g_edit_sent) {
         if (a->part == PART_HEIGHT) r.height = 0;
@@ -821,7 +822,8 @@ static int do_action(const struct action *a) {
         persist(&r);
     }
     if (a->kind == CORE_COPYPED && r.donor.ticket && cleanup(&r)) return -1;
-    if (!rc) say("Copied their %s", part_name(a->part));
+    if (!rc && a->part == PART_WALK && g_walk_same) say("You already walk like them");
+    else if (!rc) say("Copied their %s", part_name(a->part));
     return rc;
 }
 int core_do(const struct action *a) {
