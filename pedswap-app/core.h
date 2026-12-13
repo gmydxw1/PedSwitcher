@@ -4,7 +4,7 @@
 
 enum { CH_NONE, CH_LUCIA, CH_JASON };
 enum { CORE_COPYNEAR, CORE_COPYPED, CORE_RESET, CORE_CLEANUP };
-enum { PART_WHOLE, PART_CLOTHES, PART_BODY, PART_HEAD, PART_NONHEAD, PART_HEIGHT };
+enum { PART_WHOLE, PART_CLOTHES, PART_BODY, PART_HEAD, PART_NONHEAD, PART_HEIGHT, PART_WALK };
 struct ped { uint64_t ent, arch; uint32_t handle; };
 struct nearby { struct ped ped; char label[48]; };
 struct action {

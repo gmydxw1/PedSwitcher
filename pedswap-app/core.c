@@ -1,4 +1,4 @@
-// PedSwitcher uses the current protagonist's own look and height natives.
+// PedSwitcher uses the current protagonist's own look and height natives, and the game's own walk lookup.
 // A temporary donor never gets a story link or becomes the player.
 #define PEDCORE_LIB
 #include <errno.h>
@@ -266,7 +266,9 @@ struct recovery {
     struct ped player;
     uint32_t original, edit;
     float height;
+    uint32_t walk;   /* version 3: the walk to put back (0: unchanged). Sits in version 2's padding. */
 };
+_Static_assert(sizeof(struct recovery) == 112, "the recovery file keeps its size");
 static int save_record(const struct recovery *r) {
     FILE *f = fopen(REC_FILE ".new", "wb");
     if (!f) return -1;
@@ -279,10 +281,11 @@ static int load_record(struct recovery *r) {
     if (f) {
         int ok = fread(r, sizeof *r, 1, f) == 1 && fgetc(f) == EOF && !ferror(f);
         fclose(f);
-        if (!ok || r->version != 2) return -1;
+        if (!ok || (r->version != 2 && r->version != 3)) return -1;
+        if (r->version == 2) { r->version = 3; r->walk = 0; }
         if (r->pid == (uint32_t)pid && r->start == game_start) return 0;
     } else if (errno != ENOENT) return -1;
-    *r = (struct recovery){.version = 2, .pid = pid, .start = game_start, .original = NOSTAGE, .edit = NOSTAGE};
+    *r = (struct recovery){.version = 3, .pid = pid, .start = game_start, .original = NOSTAGE, .edit = NOSTAGE};
     return 0;
 }
 static int persist(const struct recovery *r) {
@@ -506,7 +509,7 @@ static int part_of(uint32_t c, int in_both) {
 static int has_cat(const uint32_t *cs, int n, uint32_t c) { for (int i = 0; i < n; i++) if (cs[i] == c) return 1; return 0; }
 static const char *part_name(int part) {
     return part == PART_HEAD ? "head" : part == PART_BODY ? "body" : part == PART_CLOTHES ? "clothes" : part == PART_NONHEAD ? "body and clothes" :
-           part == PART_HEIGHT ? "height" : "whole look";
+           part == PART_HEIGHT ? "height" : part == PART_WALK ? "walk" : "whole look";
 }
 static int part_match(int part, uint32_t c, int in_both) { int p = part_of(c, in_both); return part == PART_NONHEAD ? p != PART_HEAD : p == part; }
 static int stage_valid(uint32_t h) {
@@ -693,16 +696,64 @@ static int keep_height(struct recovery *r) {
     r->height = mine;
     return persist(r);
 }
+/* Walk: the base locomotion profile (slot 0x2C, walk-height.md). One checked write of the requested key, which the
+ * game's own update looks up and installs, then a readback. Nothing puts it back later: a mission or cutscene may
+ * bring the game's own walk back. Reset restores the saved walk, or asks the game to choose its default. */
+#define LOCO_OWNER 0x1FD0
+#define LOCO_WANT 0x2120
+#define LOCO_PROFILE 0x2128
+#define LOCO_DEFAULT 0x6239
+static uint64_t loco(struct ped p) {
+    uint64_t C = comp_of(p.ent, 0x2C), owner = 0;
+    return C && !rd(C + LOCO_OWNER, &owner, 8) && owner == p.ent ? C : 0;
+}
+/* the walk p has settled on (asked for = in use, no default pending), or 0 */
+static uint32_t walk_of(struct ped p) {
+    uint64_t C = loco(p), A = 0; uint32_t want = 0, got = 0; uint8_t pending = 1;
+    if (!C || rd(C + LOCO_WANT, &want, 4) || rd(C + LOCO_PROFILE, &A, 8) || !A || rd(A + 8, &got, 4) ||
+        rd(C + LOCO_DEFAULT, &pending, 1) || pending || !want || want != got) return 0;
+    return got;
+}
+static int set_walk(struct ped p, const uint64_t P[2], uint32_t k) {
+    uint64_t C = loco(p);
+    uint32_t was = walk_of(p);
+    if (!C || !was || !k || !still_player(p, P)) { say("Can't read your walk right now"); return -1; }
+    if (was == k) return 0;
+    g_edit_sent = 1;
+    if (wr(C + LOCO_WANT, &k, 4)) { say("Couldn't change the walk"); return -1; }
+    for (int i = 0; i < 20 && protagonist(p); i++) {
+        msleep(100);
+        if (walk_of(p) == k && still_player(p, P)) { LOG("walk %#x -> %#x verified\n", was, k); return 0; }
+    }
+    uint32_t now = 0;   /* not taken: withdraw the request so the game keeps the old walk */
+    if (loco(p) == C && !rd(C + LOCO_WANT, &now, 4) && now == k) wr(C + LOCO_WANT, &was, 4);
+    LOG("walk %#x not taken (was %#x)\n", k, was);
+    say("The game didn't take that walk");
+    return -1;
+}
+static int keep_walk(struct recovery *r) {
+    if (r->walk) return 0;
+    if (!(r->walk = walk_of(r->player))) { say("Can't read your walk right now"); return -1; }
+    return persist(r);
+}
+static int walk_reset(struct recovery *r, const uint64_t P[2]) {
+    if (walk_of(r->player) == r->walk || !set_walk(r->player, P, r->walk)) return 0;
+    uint64_t C = loco(r->player); uint8_t one = 1;   /* the game's own default choice, as when the ped is made */
+    if (!C || !still_player(r->player, P) || wr(C + LOCO_DEFAULT, &one, 1)) return -1;
+    LOG("walk: asked the game for its default\n");
+    return 0;
+}
 static int look_reset(struct recovery *r, const uint64_t P[2]) {
     uint64_t q[2];
-    if (r->original == NOSTAGE && !r->height) { say("No original saved for this character"); return -1; }
+    if (r->original == NOSTAGE && !r->height && !r->walk) { say("No original saved for this character"); return -1; }
     if (r->original != NOSTAGE) {
         if (stage_request(r->original, q)) { say("Your original look is unavailable"); return -1; }
         if (apply(r, P, q)) return -1;
     }
     if (r->height && set_scale(r->player, P, r->height, 1)) return -1;
+    if (r->walk && walk_reset(r, P)) { say("Couldn't put your walk back"); return -1; }
     if (stage_free(r->original)) { say("Couldn't release the original look"); return -1; }
-    r->original = NOSTAGE; r->height = 0; r->player = (struct ped){0};
+    r->original = NOSTAGE; r->height = 0; r->walk = 0; r->player = (struct ped){0};
     if (persist(r)) return -1;
     say("Your own look is back");
     return 0;
@@ -718,7 +769,8 @@ static int copy(struct recovery *r, const struct action *a, const uint64_t P[2])
         d = r->donor.ped;
         for (int k = 0; k < 40 && other(d); k++) {
             uint64_t K; uint32_t T;
-            if (a->part == PART_HEIGHT ? base_scale(d.ent) > 0 : !look_req(d.ent, &K, &T)) break;
+            if (a->part == PART_HEIGHT ? base_scale(d.ent) > 0 : a->part == PART_WALK ? walk_of(d) != 0 :
+                !look_req(d.ent, &K, &T)) break;
             msleep(250);
         }
     }
@@ -732,6 +784,11 @@ static int copy(struct recovery *r, const struct action *a, const uint64_t P[2])
         float want = base_scale(d.ent);
         if (!other(d)) { say("That ped is gone"); return -1; }
         return set_scale(a->player, P, want, 0);
+    }
+    if (a->part == PART_WALK) {
+        uint32_t k = walk_of(d);
+        if (!k || !other(d)) { say("Couldn't read their walk"); return -1; }
+        return set_walk(a->player, P, k);
     }
     return look_from(r, P, d, a->part);
 }
@@ -751,15 +808,16 @@ static int do_action(const struct action *a) {
     if (a->kind != CORE_COPYPED && a->kind != CORE_COPYNEAR) { say("Stand-ins unavailable"); return -1; }
     if (a->kind == CORE_COPYPED && r.donor.ticket) { say("Remove the leftover ped first"); return -1; }
     if (a->kind == CORE_COPYNEAR && !other(a->donor)) { say("That ped is gone"); return -1; }
-    int first = a->part == PART_HEIGHT ? !r.height : r.original == NOSTAGE;
+    int first = a->part == PART_HEIGHT ? !r.height : a->part == PART_WALK ? !r.walk : r.original == NOSTAGE;
     r.player = a->player;
-    if (a->part == PART_HEIGHT ? keep_height(&r) : keep_orig(&r, P)) return -1;
+    if (a->part == PART_HEIGHT ? keep_height(&r) : a->part == PART_WALK ? keep_walk(&r) : keep_orig(&r, P)) return -1;
     g_edit_sent = 0;
     int rc = copy(&r, a, P);
     if (rc && first && !g_edit_sent) {
         if (a->part == PART_HEIGHT) r.height = 0;
+        else if (a->part == PART_WALK) r.walk = 0;
         else if (!stage_free(r.original)) r.original = NOSTAGE;
-        if (r.original == NOSTAGE && !r.height && r.edit == NOSTAGE) r.player = (struct ped){0};
+        if (r.original == NOSTAGE && !r.height && !r.walk && r.edit == NOSTAGE) r.player = (struct ped){0};
         persist(&r);
     }
     if (a->kind == CORE_COPYPED && r.donor.ticket && cleanup(&r)) return -1;

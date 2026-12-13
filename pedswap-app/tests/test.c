@@ -8,7 +8,7 @@
 #define TICKET 0x460003
 #define HANDLE 0x460002
 #define SLOT 0x10001
-static unsigned char mem[0x10000];
+static unsigned char mem[0x30000];
 static uint64_t player = PLAYER, unreadable;
 static int applies, claims, deletes, allocations, frees, requests, releases, change_t, survive, spawn_makes = 1;
 static const char *refuse = "";
@@ -38,7 +38,23 @@ static int rd(uint64_t addr, void *buf, size_t len) {
     memcpy(buf, &value, len);
     return 0;
 }
+/* walk: locomotion components at 0x10000 (player) and 0x18000 (donor), profiles at 0x2c000 (Jason) and 0x2c100 */
+#define LOCO_P 0x10000
+#define LOCO_D 0x18000
+#define WALK_J 0x257E5BACu
+#define WALK_Z 0xE39D5458u
+static int walk_ignored, walk_writes;
 static int wr(uint64_t addr, const void *buf, size_t len) {
+    if (addr == LOCO_P + LOCO_WANT && len == 4) {   /* the game's update installs a known profile */
+        uint32_t k; memcpy(&k, buf, 4); walk_writes++;
+        put(addr, k, 4);
+        if (!walk_ignored && (k == WALK_J || k == WALK_Z)) put(LOCO_P + LOCO_PROFILE, k == WALK_J ? 0x2c000 : 0x2c100, 8);
+        return 0;
+    }
+    if (addr == LOCO_P + LOCO_DEFAULT && len == 1) {   /* the game picks the model's default walk */
+        put(LOCO_P + LOCO_WANT, WALK_J, 4); put(LOCO_P + LOCO_PROFILE, 0x2c000, 8);
+        return 0;
+    }
     assert(addr == 0x900 && len == 16); /* app-owned deletion ref only */
     memcpy(mem + addr, buf, len);
     return 0;
@@ -90,7 +106,12 @@ static void setup(void) {
     put(0x40c4, 1, 2); put(0x4144, 2, 2);
     put(0xc130, 0x3f800000, 4); put(0xc230, 0x3f600000, 4);
     put(0x5070, 0x6000, 8); put(0x5078, 0x400, 8);
+    put(0x5000 + 16 * 0x2C, LOCO_P, 8); put(0x5008 + 16 * 0x2C, 0x8000, 8);
+    put(0x2c008, WALK_J, 4); put(0x2c108, WALK_Z, 4);
+    put(LOCO_P + LOCO_OWNER, PLAYER, 8); put(LOCO_P + LOCO_WANT, WALK_J, 4); put(LOCO_P + LOCO_PROFILE, 0x2c000, 8);
+    put(LOCO_D + LOCO_OWNER, DONOR, 8); put(LOCO_D + LOCO_WANT, WALK_Z, 4); put(LOCO_D + LOCO_PROFILE, 0x2c100, 8);
     for (int i = 1; i <= 3; i++) {
+        put(0x4000 + 2 * (i * 64 + 0x2C), i == 3 ? 0xffff : i - 1, 2);
         int e = 0x1000 + i * 0x100, c = 0x6000 + i * 0x400, l = 0x7800 + i * 0x800;
         put(e + 0x20, i == 1 ? 100 : 200, 8); put(e + 0x30, 3, 1); put(e + 0x9c, 0x460000 + i, 4);
         put(0x600 + i * 4, 0x20001, 4); put(0x4000 + i * 128 + 14, i, 2);
@@ -201,8 +222,29 @@ int main(void) {
     stop_worker();
     assert(!g_pending && !g_busy && applies == before + 1);
     assert(!core_do(&reset) && allocations == frees);
+
+    struct action w = a;
+    w.kind = CORE_COPYNEAR; w.part = PART_WALK; w.donor = (struct ped){DONOR, 200, HANDLE};
+    assert(!core_do(&w) && walk_of(w.player) == WALK_Z && !load_record(&r) && r.walk == WALK_J);
+    assert(!core_do(&reset) && walk_of(w.player) == WALK_J && !load_record(&r) && !r.walk && !r.player.ent);
+    walk_ignored = 1;   /* the game doesn't take it: the request is withdrawn */
+    assert(core_do(&w) && walk_of(w.player) == WALK_J && strstr(g_msg, "didn't take"));
+    walk_ignored = 0;
+    assert(!core_do(&reset) && !load_record(&r) && !r.walk);
+    put(LOCO_P + LOCO_DEFAULT, 1, 1);   /* the game is still choosing: nothing is written */
+    int writes = walk_writes;
+    assert(core_do(&w) && walk_writes == writes && !load_record(&r) && !r.walk && !r.player.ent);
+    put(LOCO_P + LOCO_DEFAULT, 0, 1);
+    assert(!core_do(&w) && walk_of(w.player) == WALK_Z);
+    put(LOCO_P + LOCO_WANT, 0x1234, 4);   /* a mission asks for another walk: Reset falls back to the game's default */
+    assert(!core_do(&reset) && walk_of(w.player) == WALK_J && !load_record(&r) && !r.walk);
+    put(0x2c108, 0, 4);   /* their walk can't be read */
+    assert(core_do(&w) && walk_of(w.player) == WALK_J && !load_record(&r) && !r.walk);
+    put(0x2c108, WALK_Z, 4);
+    r = (struct recovery){.version = 2, .pid = pid, .start = game_start, .original = NOSTAGE, .edit = NOSTAGE, .walk = 77};
+    assert(!save_record(&r) && !load_record(&r) && r.version == 3 && !r.walk);   /* version 2's padding is ignored */
     assert(!remove(REC_FILE) && !remove(REC_DIR "/lock") && !rmdir(REC_DIR));
     assert(!fclose(log) && !remove("test.log"));
     assert(!chdir("../..") && !rmdir(dir));
-    puts("Ownership, recovery, look, height, shutdown and 50 copy/reset checks passed");
+    puts("Ownership, recovery, look, height, walk, shutdown and 50 copy/reset checks passed");
 }

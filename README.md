@@ -15,9 +15,9 @@ Use [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) on th
   <img src="docs/readme/woods.jpg" alt="Two peds in the woods" width="48%">
 </p>
 
-**Become a ped and walk changes are off for now,** since the game could save with the wrong character. The pictures above show an earlier version.
+**Become a ped is off for now,** since the game could save with the wrong character. The pictures above show an earlier version.
 
-Before updating, use the old app to switch back to Jason or Lucia and reset your look. 0.1.4 can't undo a swap from an older version.
+Before updating, use the old app to switch back to Jason or Lucia and reset your look. 0.1.4 and later can't undo a swap from an older version.
 
 ## Requirements
 - [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) 0.2.5 or newer

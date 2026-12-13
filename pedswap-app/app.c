@@ -201,6 +201,7 @@ void app_event(int ev) {
     if (ev == EV_PEDSWAP_HEAD) part = PART_HEAD;
     if (ev == EV_PEDSWAP_WHOLE) part = PART_WHOLE;
     if (ev == EV_PEDSWAP_HEIGHT) part = PART_HEIGHT;
+    if (ev == EV_PEDSWAP_WALK) part = PART_WALK;
     if (part < 0 && ev != EV_PEDSWAP_RESET && ev != EV_PEDSWAP_CLEANUP) return;
     pthread_mutex_lock(&g_mu);
     if (!g_started) note_locked("PedSwitcher isn't running");

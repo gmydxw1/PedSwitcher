@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(FB, 'apps'))
 from author import ABOUT, CREDITS
 
 app = App(name='PedSwitcher', slug='pedswap', glyph='APP_ICON_CONTACTS_SMALL', icon=os.path.join(os.path.dirname(__file__), 'icon.png'),
-          about=ABOUT, credits=CREDITS, version='0.1.4', changes="1401 peds in the list instead of 500, and copying a look works again",
+          about=ABOUT, credits=CREDITS, version='0.1.5', changes="Their walk is back",
           requires=[('FruitBasket 0.2.5 or newer', 'github.com/hadobedo/FruitBasket')],
           description="Copy another ped's look onto Jason or Lucia", **look.app_args())
 app.parents = {2: 1}
@@ -67,12 +67,13 @@ def looks():
         button('ROW_BodyClothes', 'Their body and clothes', 'PEDSWAP_BODYCLOTHES'),
         button('ROW_Head', 'Their head and hair', 'PEDSWAP_HEAD'),
         button('ROW_Whole', 'Their whole look', 'PEDSWAP_WHOLE'),
+        button('ROW_Walk', 'Their walk', 'PEDSWAP_WALK'),
         button('ROW_Height', 'Their height', 'PEDSWAP_HEIGHT', sep=False)])
     reset = look.group('Reset', [button('ROW_Reset', 'Back to my own look', 'PEDSWAP_RESET', sep=False)])
     return stack('STACK_Looks', [look.section('TXT_From', 'From'), src, note(), look.section('TXT_Wear', 'Wear'), wear,
                                  look.section('TXT_ResetS', ' '), reset,
                                  hint('TXT_LookHint', 'Pick someone nearby or choose a name from the list. '
-                                      'The game may change your look during missions.')], LP(), padding=0)
+                                      'The game may change your look or walk during missions.')], LP(), padding=0)
 
 # ---- the A-Z list: ROWS rows over one multi-line text (app.c fills only the ROWS names shown) ----
 ROWS, PT, LINE = 8, 38, 51

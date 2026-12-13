@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5
+
+- **Their walk is back!** Copy how someone walks from Change my look. Back to my own look puts your walk back too
+
 ## 0.1.4
 
 - **The list has 1401 peds now instead of 500!**
