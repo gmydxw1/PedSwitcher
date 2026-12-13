@@ -20,7 +20,7 @@ Use [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) on th
 Before updating, use the old app to switch back to Jason or Lucia and reset your look. 0.1.4 and later can't undo a swap from an older version.
 
 ## Requirements
-- [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) 0.2.5 or newer
+- [FruitBasket](https://github.com/hadobedo/FruitBasket/releases/latest) 0.2.9 or newer
 - GTA VI PPSA38500, version 01.002.001 (other versions are refused for now)
 
 ## Install
@@ -39,7 +39,7 @@ Use **Back to my own look** before switching characters. Missions can change you
 cd pedswap-app
 make FB=/path/to/FruitBasket release
 ```
-Needs the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) and a FruitBasket checkout at `v0.2.5`.
+Needs the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) and a FruitBasket checkout at `v0.2.9`.
 
 ## License
 GPL-3.0

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6
+
+- **Needs [FruitBasket 0.2.9](https://github.com/hadobedo/FruitBasket/releases/latest)!** Update FruitBasket too
+- Says when you already walk like them
+
 ## 0.1.5
 
 - **Their walk is back!** Copy how someone walks from Change my look. Back to my own look puts your walk back too

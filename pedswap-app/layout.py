@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(FB, 'apps'))
 from author import ABOUT, CREDITS
 
 app = App(name='PedSwitcher', slug='pedswap', glyph='APP_ICON_CONTACTS_SMALL', icon=os.path.join(os.path.dirname(__file__), 'icon.png'),
-          about=ABOUT, credits=CREDITS, version='0.1.5', changes="Their walk is back",
+          about=ABOUT, credits=CREDITS, version='0.1.6', changes="Needs FruitBasket 0.2.9. Says when you already walk like them.",
           game='01.002.001',
           requires=[('FruitBasket 0.2.9 or newer', 'github.com/hadobedo/FruitBasket')],
           description="Copy another ped's look onto Jason or Lucia", **look.app_args())
