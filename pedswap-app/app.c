@@ -45,10 +45,6 @@ static void show(void) {
     g_dirty = 1;
     pthread_mutex_unlock(&g_mu);
 }
-static void save_str(const char *nm, const char *v) {
-    char p[256]; snprintf(p, sizeof p, "%s/%s", phone_dir(), nm);
-    FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%s\n", v); fclose(f); }
-}
 static void *worker(void *u) {
     (void)u;
     pthread_mutex_lock(&g_mu);
@@ -125,11 +121,21 @@ static void render(void) {
 
 void app_init(void) {
     char p[256], nm[128];
-    g_pick = core_ped_find("Zach");
-    snprintf(p, sizeof p, "%s/pick", phone_dir());
-    FILE *f = fopen(p, "r"); if (f) { if (fgets(nm, sizeof nm, f)) { nm[strcspn(nm, "\n")] = 0; g_pick = core_ped_find(nm); } fclose(f); }
-    snprintf(p, sizeof p, "%s/srcmode", phone_dir());
-    f = fopen(p, "r"); if (f) { int v; if (fscanf(f, "%d", &v) == 1) g_near_mode = v == 1; fclose(f); }
+    /* Keep picks from before 0.1.6 until the player changes them. */
+    phone_pref_text("pick", nm, sizeof nm, "");
+    if (!nm[0]) {
+        snprintf(p, sizeof p, "%s/pick", phone_dir());
+        FILE *f = fopen(p, "r");
+        if (f) { if (fgets(nm, sizeof nm, f)) nm[strcspn(nm, "\n")] = 0; fclose(f); }
+    }
+    g_pick = core_ped_find(nm[0] ? nm : "Zach");
+    int mode = phone_pref_int("srcmode", -1);
+    if (mode < 0) {
+        snprintf(p, sizeof p, "%s/srcmode", phone_dir());
+        FILE *f = fopen(p, "r");
+        if (f) { if (fscanf(f, "%d", &mode) != 1) mode = 0; fclose(f); }
+    }
+    g_near_mode = mode == 1;
     snprintf(p, sizeof p, "%s/pedswap.log", phone_dir());
     FILE *log = fopen(p, "a");
     if (!log) { set_note("Can't open PedSwitcher's log"); return; }
@@ -148,7 +154,7 @@ void app_tick(double now) {
 }
 /* held Left / Right speed up: 1, then 5, then 25 steps a press */
 static int accel(void) { int r = phone_repeat(); return r < 3 ? 1 : r < 10 ? 5 : 25; }
-static void set_mode(int near) { g_near_mode = near; save_str("srcmode", near ? "1" : "0"); }
+static void set_mode(int near) { g_near_mode = near; phone_pref_set_int("srcmode", near); }
 void app_event(int ev) {
     if (ev == PHONE_EV_GAME) { kick(); return; }   /* the game closed or a new one started: the worker finds it and starts over for it */
     int left = (ev & PHONE_EV_LEFT) != 0, base = ev & ~PHONE_EV_LEFT;
@@ -182,7 +188,7 @@ void app_event(int ev) {
     if (ev == EV_PEDSWAP_CHOOSE) {
         int i = g_top + g_row;
         if (i >= core_npeds()) return;
-        g_pick = i; save_str("pick", core_ped_name(g_pick)); set_mode(0);
+        g_pick = i; phone_pref_set_text("pick", core_ped_name(g_pick)); set_mode(0);
         char m[96]; snprintf(m, sizeof m, "Picked %s", core_ped_name(g_pick)); set_note(m);
         return;
     }

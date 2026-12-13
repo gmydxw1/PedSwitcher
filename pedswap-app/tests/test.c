@@ -135,6 +135,10 @@ static void setup(void) {
 void phone_int(int i, int32_t v) {}
 void phone_text(int i, const char *s) {}
 void phone_require(int i, int met) { if (!i) host_ok = met; else if (i == APP_REQ_GAME) game_ok = met; }
+void phone_pref_text(const char *key, char *buf, size_t n, const char *fallback) { snprintf(buf, n, "%s", fallback); }
+int phone_pref_int(const char *key, int fallback) { return fallback; }
+int phone_pref_set_int(const char *key, int value) { return 0; }
+int phone_pref_set_text(const char *key, const char *value) { return 0; }
 int phone_repeat(void) { return 0; }
 const char *phone_dir(void) { return "."; }
 
