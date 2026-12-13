@@ -714,6 +714,27 @@ static uint32_t walk_of(struct ped p) {
         rd(C + LOCO_DEFAULT, &pending, 1) || pending || !want || want != got) return 0;
     return got;
 }
+#ifdef WALK_TRACE
+/* test builds only: read-only samples of the walk selection while the player moves (walk-research.md) */
+static uint32_t key_at(uint64_t ptr) { uint32_t k = 0; if (ptr) rd(ptr + 8, &k, 4); return k; }
+static void walk_trace(const char *who, struct ped p, const uint64_t P[2], int samples) {
+    for (int i = 0; i < samples; i++) {
+        uint64_t C = loco(p), A = 0, Q = 0, T = 0, d1 = 0, d2 = 0, x1 = 0, x2 = 0, x3 = 0, A58 = 0, A70 = 0;
+        if (!C) { LOG("trace %s: no locomotion\n", who); return; }
+        uint64_t L = C + LOCO_OWNER;
+        rd(C + LOCO_PROFILE, &A, 8); rd(C + 0x2138, &Q, 8); rd(C + 0x2150, &T, 8);
+        rd(L + 0x4148, &d1, 8); rd(L + 0x41A0, &d2, 8); rd(L + 0x7F8, &x1, 8); rd(L + 0x6B8, &x2, 8);
+        rd(C + 0x2688, &x3, 8);
+        if (A) { rd(A + 0x58, &A58, 8); rd(A + 0x70, &A70, 8); }
+        uint64_t o[3] = {0};
+        if (P && i % 8 == 0) { uint64_t a[3] = {P[0], P[1], 0xD06FDE5Eu}; nc("desired type", 0x7062160ull, 3, a, o); }
+        LOG("trace %s %d: A %#x Q %llx/%#x T %llx/%#x A58 %#x A70 %#x L4148 %#x L41A0 %#x L7F8 %llx L6B8 %llx C2688 %llx want %#llx\n",
+            who, i, key_at(A), (unsigned long long)Q, key_at(Q), (unsigned long long)T, key_at(T), key_at(A58), key_at(A70),
+            key_at(d1), key_at(d2), (unsigned long long)x1, (unsigned long long)x2, (unsigned long long)x3, (unsigned long long)o[0]);
+        if (samples > 1) msleep(250);
+    }
+}
+#endif
 static int g_walk_same;   /* the last copy found the same walk already in use */
 static int set_walk(struct ped p, const uint64_t P[2], uint32_t k) {
     uint64_t C = loco(p);
@@ -724,7 +745,10 @@ static int set_walk(struct ped p, const uint64_t P[2], uint32_t k) {
     if (wr(C + LOCO_WANT, &k, 4)) { say("Couldn't change the walk"); return -1; }
     for (int i = 0; i < 20 && protagonist(p); i++) {
         msleep(100);
-        if (walk_of(p) == k && still_player(p, P)) { LOG("walk %#x -> %#x verified\n", was, k); return 0; }
+        if (walk_of(p) == k && still_player(p, P)) {
+            LOG("walk %#x -> %#x verified\n", was, k);
+            return 0;
+        }
     }
     uint32_t now = 0;   /* not taken: withdraw the request so the game keeps the old walk */
     if (loco(p) == C && !rd(C + LOCO_WANT, &now, 4) && now == k) wr(C + LOCO_WANT, &was, 4);
@@ -789,7 +813,15 @@ static int copy(struct recovery *r, const struct action *a, const uint64_t P[2])
     if (a->part == PART_WALK) {
         uint32_t k = walk_of(d);
         if (!k || !other(d)) { say("Couldn't read their walk"); return -1; }
-        return set_walk(a->player, P, k);
+#ifdef WALK_TRACE
+        walk_trace("donor", d, NULL, 1);
+        walk_trace("player before", a->player, P, 1);
+#endif
+        int rc = set_walk(a->player, P, k);
+#ifdef WALK_TRACE
+        if (!rc) walk_trace("player now", a->player, P, 1);
+#endif
+        return rc;
     }
     return look_from(r, P, d, a->part);
 }
