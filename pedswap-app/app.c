@@ -4,6 +4,7 @@
 #include <string.h>
 #include <ctype.h>
 #include "phone.h"
+#include "proto.h"
 #include "app_gen.h"
 #include "core.h"
 
@@ -18,7 +19,7 @@ static struct action g_current, g_job;
 static int g_pick, g_src = -1, g_near_mode, g_page, g_top, g_row;
 static char g_playing[64] = "-", g_note[256] = " ";
 static struct nearby g_near[16];
-static int g_nnear;
+static int g_nnear, g_matches = 1;
 
 static void note_locked(const char *s) { snprintf(g_note, sizeof g_note, "%s", s); g_dirty = 1; }
 static void set_note(const char *s) { pthread_mutex_lock(&g_mu); note_locked(s); pthread_mutex_unlock(&g_mu); }
@@ -37,6 +38,7 @@ static void show(void) {
             for (int i = 0; i < n; i++)
                 if (list[i].ped.handle == old.handle && list[i].ped.ent == old.ent && list[i].ped.arch == old.arch) g_src = i;
     }
+    g_matches = core_game_matches();
     g_current = current;
     snprintf(g_playing, sizeof g_playing, "%s", name);
     memcpy(g_near, list, n * sizeof *list); g_nnear = n;
@@ -138,10 +140,11 @@ void app_init(void) {
 void app_tick(double now) {
     static double last;
     pthread_mutex_lock(&g_mu);
+    phone_require(0, !!(phone_host_caps() & PH_CAP_NATIVE));
+    phone_require(APP_REQ_GAME, g_matches && phone_game_supported() != 0);
     if (g_dirty) { render(); g_dirty = 0; }
     if (now - last > 3 && !g_busy) { last = now; g_refresh = 1; pthread_cond_signal(&g_cv); }
     pthread_mutex_unlock(&g_mu);
-    { static double fb; if (now - fb > 3) { fb = now; phone_require(0, core_fb_ok()); } }   /* layout.py requires[0] */
 }
 /* held Left / Right speed up: 1, then 5, then 25 steps a press */
 static int accel(void) { int r = phone_repeat(); return r < 3 ? 1 : r < 10 ? 5 : 25; }

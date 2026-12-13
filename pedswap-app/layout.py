@@ -12,7 +12,8 @@ from author import ABOUT, CREDITS
 
 app = App(name='PedSwitcher', slug='pedswap', glyph='APP_ICON_CONTACTS_SMALL', icon=os.path.join(os.path.dirname(__file__), 'icon.png'),
           about=ABOUT, credits=CREDITS, version='0.1.5', changes="Their walk is back",
-          requires=[('FruitBasket 0.2.5 or newer', 'github.com/hadobedo/FruitBasket')],
+          game='01.002.001',
+          requires=[('FruitBasket 0.2.9 or newer', 'github.com/hadobedo/FruitBasket')],
           description="Copy another ped's look onto Jason or Lucia", **look.app_args())
 app.parents = {2: 1}
 look.use(app, {0: 'PedSwitcher', 1: 'Change my look', 2: 'Copy from'})
@@ -101,5 +102,5 @@ def peds_copy():
                                                     color=look.GRAY, size=pt(13), binding=bind_text(TEXT(3))), lst], LP(), padding=0)
 
 if __name__ == '__main__':
-    phonekit_app.FB_VERSION = '0.2.3'  # app.json's minimum, independent of the SDK used to build
+    phonekit_app.FB_VERSION = '0.2.9'  # app.json's minimum, independent of the SDK used to build
     app.main()

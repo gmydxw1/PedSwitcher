@@ -11,13 +11,26 @@
 static unsigned char mem[0x30000];
 static uint64_t player = PLAYER, unreadable;
 static int applies, claims, deletes, allocations, frees, requests, releases, change_t, survive, spawn_makes = 1;
-static const char *refuse = "";
+static uint64_t refuse;
+static int native_status, supported = 1, syms_ready = 1, missing, lookups, host_ok, game_ok;
+static uint32_t caps = PH_CAP_NATIVE;
+uint32_t phone_host_caps(void) { return caps; }
+int phone_game_pid(void) { return pid; }
+int phone_game_supported(void) { return supported; }
+int phone_syms_ready(void) { return syms_ready; }
+uint64_t phone_sym(const char *name) {
+    lookups++;
+    if (!strcmp(name, "PLAYER_PED_PTR")) return missing ? 0 : 0xE0DBCB0;
+    return 100 + lookups;
+}
 
 static void put(uint64_t at, uint64_t val, size_t n) {
     assert(at + n <= sizeof mem);
     memcpy(mem + at, &val, n);
 }
 static int rd(uint64_t addr, void *buf, size_t len) {
+    for (unsigned i = 0; i < sizeof GAME_SIG / sizeof *GAME_SIG; i++)
+        if (addr == GAME_SIG[i].va) { memcpy(buf, GAME_SIG[i].b, len); return 0; }
     if (addr == unreadable) return -1;
     uint64_t value;
     switch (addr) {
@@ -59,42 +72,39 @@ static int wr(uint64_t addr, const void *buf, size_t len) {
     memcpy(mem + addr, buf, len);
     return 0;
 }
-static int nc(const char *name, uint64_t fn, int argc, const uint64_t *a, uint64_t o[3]) {
+int phone_native(uint64_t fn, const uint64_t *a, int argc, uint64_t o[3], unsigned flags) {
+    assert(flags == PHONE_NATIVE_WAIT(20));
+    if (native_status) return native_status;
     memset(o, 0, 24);
-    if (!strcmp(name, refuse)) return 0;
+    if (fn == refuse && (fn != 9 || a[1] == 1)) return 0;
     o[0] = 1;
-    switch (fn) {
-    case H_PLAYERPED: o[0] = player; o[1] = 17; break;
-    case H_HEIGHT_PRESET:
+    if (fn == H_PLAYERPED) { o[0] = player; o[1] = 17; }
+    else if (fn == H_HEIGHT_PRESET) {
         assert(a[0] == PLAYER && a[2] < 2);
         memcpy(mem + 0xc130, mem + 0xb108 + 16 * a[2], 4);
-        break;
-    case H_STAGE_ALLOC: o[0] = SLOT + allocations - frees; allocations++; break;
-    case H_STAGE_FREE: frees++; break;
-    case H_LOOK_APPLY:
+    }
+    else if (fn == H_STAGE_ALLOC) { o[0] = SLOT + allocations - frees; allocations++; }
+    else if (fn == H_STAGE_FREE) { frees++; }
+    else if (fn == H_LOOK_APPLY) {
         assert(a[0] == PLAYER && a[1] == 17 && a[2]);
         applies++;
         put(0x83e0, a[2], 8); put(0x83e8, a[3] ^ change_t, 4);
-        break;
-    case H_CLAIM: assert(a[0] == DONOR && a[3] == 0); claims++; break;
-    case H_DELETE_PED: {
+    }
+    else if (fn == H_CLAIM) { assert(a[0] == DONOR && a[3] == 0); claims++; }
+    else if (fn == H_DELETE_PED) {
         uint64_t ref[2]; memcpy(ref, mem + a[0], 16);
         assert(ref[0] == DONOR && ref[1] == 27 && player != DONOR);
         if (!survive) put(0x608, 0, 4);
         deletes++;
-        break;
     }
-    case G_MKREF: assert(argc == 3 && a[0] == DONOR && a[2] == HANDLE); o[0] = DONOR; o[1] = 27; o[2] = 1; break;
-    case 8: o[2] = TICKET; if (spawn_makes) put(0x608, 0x20001, 4); break;
-    case 9: requests += a[1] == 0; releases += a[1] == 2; break;
-    case H_STAGE_CAPT: case H_STAGE_RM: case H_STAGE_ADD: case H_LOOK_READY: case H_OWNED:
-    case H_HEADING: case SID_CAVE: case 7: break;
-    default: assert(!"unexpected native");
-    }
+    else if (fn == G_MKREF) { assert(argc == 3 && a[0] == DONOR && a[2] == HANDLE); o[0] = DONOR; o[1] = 27; o[2] = 1; }
+    else if (fn == 8) { o[2] = TICKET; if (spawn_makes) put(0x608, 0x20001, 4); }
+    else if (fn == 9) { requests += a[1] == 0; releases += a[1] == 2; }
+    else assert(fn == H_STAGE_CAPT || fn == H_STAGE_RM || fn == H_STAGE_ADD || fn == H_LOOK_READY ||
+                fn == H_OWNED || fn == H_HEADING || fn == SID_CAVE || fn == 7);
     return 0;
 }
 static void setup(void) {
-    g_game_pid = pid; g_game_ok = 1;
     put(REG + 4, 1, 4); put(REG + 12, 1, 4); put(REG + 16, 0x200, 8); put(REG + 32, 0x300, 8);
     put(0x200, M_JASON, 8); put(0x300, 1, 4);
     put(0x400, 0x1000, 8); put(0x408, 0x100, 4); put(0x40c, 4, 4); put(0x420, 0x600, 8); put(0x428, 1, 4);
@@ -124,7 +134,7 @@ static void setup(void) {
 }
 void phone_int(int i, int32_t v) {}
 void phone_text(int i, const char *s) {}
-void phone_require(int i, int met) {}
+void phone_require(int i, int met) { if (!i) host_ok = met; else if (i == APP_REQ_GAME) game_ok = met; }
 int phone_repeat(void) { return 0; }
 const char *phone_dir(void) { return "."; }
 
@@ -142,26 +152,42 @@ int main(void) {
     struct ped p;
     (void)p;
 
+    caps = 0; app_tick(0); assert(!host_ok);
+    caps = PH_CAP_NATIVE; app_tick(0); assert(host_ok);
+    supported = -1; assert(!ready() && !lookups);
+    supported = 0; app_tick(0); assert(!game_ok && !ready() && !lookups);
+    supported = 1; syms_ready = 0; assert(!ready() && !lookups);
+    syms_ready = 1; missing = 1; assert(!ready() && !core_game_matches());
+    show(); app_tick(0); assert(!game_ok);
+    missing = 0; assert(!ready() && lookups == 1);
+    running++; assert(ready() && core_game_matches() && lookups == 18);
+    running--; assert(ready() && lookups == 35);
+    show(); app_tick(0); assert(game_ok && lookups == 35);
+    native_status = PHONE_NATIVE_TIMEOUT;
+    assert(core_do(&a) && strstr(core_msg(), "keep the phone open") && !allocations);
+    native_status = PHONE_NATIVE_OLDHOST;
+    assert(core_do(&a) && strstr(core_msg(), "FruitBasket 0.2.9") && !allocations);
+    native_status = 0;
     assert(core_do(&reset) && !applies);
     assert(!mkdir(REC_FILE ".new", 0700));
     assert(core_do(&a) && !allocations && !requests);
     assert(!rmdir(REC_FILE ".new"));
-    refuse = "stage capture";
+    refuse = H_STAGE_CAPT;
     assert(core_do(&a) && !requests && !applies && allocations == frees);
-    refuse = "model resident?";
+    refuse = 9;
     assert(core_do(&a) && requests == 1 && releases == 1 && !claims);
-    refuse = "spawn";
+    refuse = 8;
     assert(core_do(&a) && requests == 2 && releases == 2 && !claims);
-    refuse = "";
+    refuse = 0;
     put(0x608, 0, 4); spawn_makes = 0; /* the spawn makes no ped */
     assert(core_do(&a) && !claims && !deletes && releases == 3 && allocations == frees);
     spawn_makes = 1;
     survive = 1;
     assert(core_do(&a) && claims == 1 && deletes == 1 && !load_record(&r) && r.donor.ticket == TICKET);
     survive = 0;
-    refuse = "donor owned?";
+    refuse = H_OWNED;
     assert(core_do(&clean) && deletes == 1 && claims == 1);
-    refuse = "";
+    refuse = 0;
     player = DONOR;
     assert(cleanup(&r) && deletes == 1);
     player = 0;
@@ -181,11 +207,11 @@ int main(void) {
     put(0x608, 0x20001, 4);
     a.kind = CORE_COPYNEAR; a.part = PART_HEAD;
     int before = applies;
-    refuse = "stage remove";
+    refuse = H_STAGE_RM;
     assert(core_do(&a) && applies == before && allocations == frees);
-    refuse = "stage add";
+    refuse = H_STAGE_ADD;
     assert(core_do(&a) && applies == before && allocations == frees);
-    refuse = "";
+    refuse = 0;
     change_t = 1;
     a.part = PART_WHOLE;
     assert(core_do(&a) && core_do(&reset) && !load_record(&r) && r.original != NOSTAGE);
@@ -196,9 +222,9 @@ int main(void) {
     assert(core_do(&a) && base_scale(PLAYER) > 1.0f);
     put(0xc130, 0x3f800000, 4);
     assert(!core_do(&a) && base_scale(PLAYER) == 0.875f);
-    refuse = "height preset";
+    refuse = H_HEIGHT_PRESET;
     assert(core_do(&reset) && !load_record(&r) && r.height == 1.0f);
-    refuse = "";
+    refuse = 0;
     assert(!core_do(&reset) && base_scale(PLAYER) == 1.0f);
     a.start++;
     assert(core_do(&a) && allocations == frees);

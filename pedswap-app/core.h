@@ -14,7 +14,7 @@ struct action {
 };
 
 void core_init(FILE *log);
-int core_fb_ok(void);
+int core_game_matches(void);
 int core_refresh(struct action *current, struct nearby *list, int max, char *name, int size);
 int core_do(const struct action *a);
 const char *core_msg(void);

@@ -12,12 +12,13 @@
 #define REC_DIR "recovery"
 #define LOG(...) fprintf(g, __VA_ARGS__)
 #define REG 0x100
-enum { H_REQUEST = 1, H_RESIDENT, H_RELEASE, H_HEADING, H_PLAYERPED, G_MKREF };
+#define G_MKREF 6
 static FILE *g;
 static int pid = 12, g_place[1];
-static uint64_t game_start = 45, g_ctl, g_final_cave = 7, g_cave = 8;
-static int find(void) { return pid; }
-static uint64_t fb_ctl(void) { return 1; }
+static uint64_t game_start = 45, g_final_cave = 7, g_cave = 8;
+static int running = 12;
+static int find(void) { return running; }
+#include "game.h"
 static int fb_game_pid(void) { return pid; }
 static uint64_t fb_data_alloc(const char *tag, int size, int *status) { return 0x900; }
 static int ensure_cave(void) { return 0; }
@@ -32,4 +33,3 @@ static float f32(uint64_t n) { return 0; }
 static uint64_t bits(float f) { return 0; }
 static int rd(uint64_t addr, void *buf, size_t len);
 static int wr(uint64_t addr, const void *buf, size_t len);
-static int nc(const char *name, uint64_t fn, int argc, const uint64_t *args, uint64_t ret[3]);

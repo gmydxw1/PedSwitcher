@@ -6,7 +6,6 @@
 #include <sys/file.h>
 #include "main.c"
 #include "core.h"
-int core_fb_ok(void) { return fb_ctl() != 0; }
 #include "peds.h"
 #include "cats.h"
 #include "sid.h" /* the script-id cave (../pedswap/sid.asm) */
@@ -16,17 +15,7 @@ int core_fb_ok(void) { return fb_ctl() != 0; }
 #define K_LUCIA 0xd058819fu
 #define M_JASON 0xFBF1DAE41545B75Dull /* model IDs */
 #define M_LUCIA 0x6B13B6B43F959856ull
-#define H_DELETE_PED 0x7033B20ull
-#define H_CLAIM 0x6F6B500ull
-#define H_OWNED 0x6F6EA10ull /* [P] -> owned by this script */
 /* outfit natives (headswap.md) */
-#define H_LOOK_READY 0x6FADD30ull  /* [K,T] -> bool */
-#define H_LOOK_APPLY 0x6FACBF0ull  /* [P,K,T,0] -> bool */
-#define H_STAGE_ALLOC 0x6FAEFA0ull /* [] -> h */
-#define H_STAGE_CAPT 0x6FB2990ull  /* [P,h] -> bool */
-#define H_STAGE_RM 0x6FB1940ull    /* [h,item] -> bool */
-#define H_STAGE_ADD 0x6FAF1D0ull   /* [h,item|variant<<32] -> bool */
-#define H_STAGE_FREE 0x6FAEEA0ull  /* [h] */
 #define STAGE(h) (0xB506570ull + 0x80ull * ((h) & 0xffff))
 #define NOSTAGE 0xffffffffu
 
@@ -45,7 +34,7 @@ static void say(const char *fmt, ...) {
 }
 const char *core_msg(void) { return g_msg; }
 
-static uint64_t player_ent(void) { uint64_t p = 0; rd(0xE0DBCB0ull, &p, 8); return p; }
+static uint64_t player_ent(void) { uint64_t p = 0; rd(player_ptr, &p, 8); return p; }
 static uint64_t ent_arch(uint64_t e) { uint64_t a = 0; rd(e + 0x20, &a, 8); return a; }
 static uint32_t ent_key(uint64_t e) { uint64_t X; uint32_t v; return ped_key(e, &X, &v); }
 /* model_index with bulk reads (one read for a bucket's keys instead of one per key) */
@@ -97,51 +86,26 @@ static int model_key(uint64_t id, uint32_t *key) {
     return -1;
 }
 
-/* ---- the game build check: PedSwitcher 0.1 knows one build, PPSA38500 01.002.001. Its version file must say so and
-   five game functions it calls must start with that build's bytes; otherwise nothing is written or called. ---- */
-#define GAME_TITLE "PPSA38500"
-#define GAME_VER "01.002.001"
+/* These four helper functions aren't in FruitBasket's game table yet. */
 static const struct { uint64_t va; uint8_t b[24]; } GAME_SIG[] = {
     {0x2ef2290ull, {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x54,0x53,0x48,0x81,0xec,0x30,0x02,0x00,0x00,0x4c,0x8b,0x25,0xff,0x7c,0x8f}},
     {0xc794e0ull, {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0xc5,0xfa,0x10,0x05,0xed,0x0d,0x40,0x09,0xc7,0x47,0x0c,0xff,0xff,0x3f,0x00,0x45,0x31}},
     {0xc962f0ull, {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x48,0x83,0xec,0x28,0x48,0x8b,0x05,0xa0,0x3c,0xb5,0x09}},
     {0x6048470ull, {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x68,0x4c,0x8b,0x3d,0x24,0x1b,0x7a,0x04,0x89,0xfb,0x48,0x8d}},
-    {0x6faefa0ull, {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x54,0x53,0x48,0x83,0xec,0x10,0x4c,0x8b,0x25,0xf2,0xaf,0x83,0x03,0x48,0x89}},
 };
-static int g_game_pid = -1, g_game_ok;
-static char g_game_why[128];
-static int json_str(const char *js, const char *key, char *out, size_t n) {
-    char k[48]; snprintf(k, sizeof k, "\"%s\"", key);
-    const char *p = strstr(js, k); if (!p) return -1;
-    p = strchr(p + strlen(k), ':'); if (!p) return -1;
-    p = strchr(p, '"'); if (!p) return -1;
-    const char *e = strchr(++p, '"'); if (!e || (size_t)(e - p) >= n) return -1;
-    memcpy(out, p, e - p); out[e - p] = 0; return 0;
-}
-static int game_supported(void) {
-    if (g_game_pid == pid) return g_game_ok;
-    g_game_pid = pid; g_game_ok = 0;
-    static const char *PJ[] = {"/mnt/sandbox/pfsmnt/" GAME_TITLE "-app0-patch0-union/sce_sys/param.json",
-                               "/mnt/sandbox/pfsmnt/" GAME_TITLE "-app0/sce_sys/param.json",
-                               "/mnt/sandbox/pfsmnt/" GAME_TITLE "-app0/sce_sys/target-param.json"};
-    char js[8192], ver[32] = "", title[32] = "";
-    for (unsigned i = 0; i < sizeof PJ / sizeof *PJ && !ver[0]; i++) {
-        FILE *f = fopen(PJ[i], "rb"); if (!f) continue;
-        size_t n = fread(js, 1, sizeof js - 1, f); fclose(f); js[n] = 0;
-        if (json_str(js, "contentVersion", ver, sizeof ver) || json_str(js, "titleId", title, sizeof title)) ver[0] = 0;
-    }
-    if (!ver[0]) snprintf(g_game_why, sizeof g_game_why, "Couldn't read the game's version");
-    else if (strcmp(title, GAME_TITLE) || strcmp(ver, GAME_VER)) snprintf(g_game_why, sizeof g_game_why, "Game %s %s isn't supported (needs %s %s)", title, ver, GAME_TITLE, GAME_VER);
-    else {
-        g_game_ok = 1;
-        for (unsigned i = 0; i < sizeof GAME_SIG / sizeof *GAME_SIG; i++) {
-            uint8_t b[24];
-            if (rd(GAME_SIG[i].va, b, sizeof b) || memcmp(b, GAME_SIG[i].b, sizeof b)) {
-                g_game_ok = 0; snprintf(g_game_why, sizeof g_game_why, "This game build doesn't match %s (code at %#llx differs)", GAME_VER, (unsigned long long)GAME_SIG[i].va); break; }
+static int g_checked;
+int core_game_matches(void) { return g_checked >= 0; }
+
+static int check_game(void) {
+    if (!resolve_game()) return -1;
+    for (unsigned i = 0; i < sizeof GAME_SIG / sizeof *GAME_SIG; i++) {
+        uint8_t b[24];
+        if (rd(GAME_SIG[i].va, b, sizeof b) || memcmp(b, GAME_SIG[i].b, sizeof b)) {
+            LOG("Game code differs at %#llx\n", (unsigned long long)GAME_SIG[i].va);
+            return -1;
         }
     }
-    LOG("game check: %s\n", g_game_ok ? GAME_TITLE " " GAME_VER " - supported" : g_game_why);
-    return g_game_ok;
+    return 1;
 }
 
 static int ready(void) {
@@ -149,14 +113,16 @@ static int ready(void) {
     int last = pid;
     pid = find();
     if (pid != last || game_start != was) {
-        g_game_pid = -1;
+        g_checked = 0;
         memset(g_parch, 0, sizeof g_parch);
         memset(g_place, 0, sizeof g_place);
     }
     if (pid <= 0 || !game_start) { say("Can't identify this game session"); return 0; }
-    if (!game_supported()) { say("%s", g_game_why); return 0; }
-    g_ctl = fb_ctl();
-    if (!g_ctl) { say("Needs FruitBasket 0.2.3 or newer"); return 0; }
+    if (pid != phone_game_pid() || phone_game_supported() != 1 || (!g_checked && !phone_syms_ready())) {
+        say("Wait for the game to load"); return 0;
+    }
+    if (!g_checked) g_checked = check_game();
+    if (g_checked < 0) { say("Needs a matching GTA VI 1.2.1 build"); return 0; }
     return 1;
 }
 
@@ -356,7 +322,7 @@ struct mdl { uint64_t id; uint32_t key; int cave; };
 static int model_req(const struct mdl *M, int op, uint64_t r[3]) {   /* op: 0 request, 1 loaded?, 2 no longer needed */
     static const char *nm[3] = {"REQUEST_MODEL", "model resident?", "SET_MODEL_AS_NO_LONGER_NEEDED"};
     if (M->cave) { uint64_t a[2] = {M->id, (uint64_t)op}; return nc(nm[op], g_model_cave, 2, a, r); }
-    uint64_t m = M->key; static const uint64_t H[3] = {H_REQUEST, H_RESIDENT, H_RELEASE};
+    uint64_t m = M->key; const uint64_t H[3] = {H_REQUEST, H_RESIDENT, H_RELEASE};
     return nc(nm[op], H[op], 1, &m, r);
 }
 /* The live peds of archetype A, except the player: their handles (at most max). -1 if the pool can't be read. */
@@ -645,7 +611,6 @@ out:
     return release_edit(r) ? -1 : result;
 }
 
-#define H_HEIGHT_PRESET 0x6FAD9A0ull /* [P,code] argc 3 -> bool */
 /* the height preset table of ped e's model: rows of {.., f32 factor @+8, u8 code @+0xC} */
 static int preset_rows(uint64_t e, uint64_t *rows, uint32_t *cnt) {
     uint32_t on = 0; uint64_t tbl = 0, arch = ent_arch(e); uint16_t f = 0;
@@ -868,7 +833,10 @@ int core_do(const struct action *a) {
     int lock = open(REC_DIR "/lock", O_CREAT | O_RDWR, 0600);
     if (lock < 0) { say("Can't open recovery folder"); return -1; }
     if (flock(lock, LOCK_EX | LOCK_NB)) { close(lock); say("Another PedSwitcher is busy"); return -1; }
+    g_native_error = 0;
     int rc = do_action(a);
+    if (rc && g_native_error == PHONE_NATIVE_TIMEOUT) say("Wait for the game to load and keep the phone open. Try again.");
+    if (g_native_error == PHONE_NATIVE_OLDHOST) say("Needs FruitBasket 0.2.9 or newer");
     close(lock);
     LOG("action %d %s: %s\n", a->kind, rc ? "failed" : "done", g_msg);
     return rc;

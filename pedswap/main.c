@@ -1,8 +1,6 @@
 // Game access shared by the phone app and the standalone diagnostics.
 // Keep the standalone entry point read-only. It has no save or look recovery worker.
 #include <math.h>
-#include <ps5/kernel.h>
-#include <ps5/mdbg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,33 +13,16 @@
 #include "spawn.h" /* the earlier cave image, accepted as already present */
 #include "cave.h"
 #include "final.h" /* look-finalize cave right after it */
-#ifdef PEDCORE_LIB
-#include <fbcode.h> /* use the same SDK as the phone client */
-#else
-#include "fb/fbcode.h"
-#endif
+#include <fbcode.h>
+#include <fbgame.h>
 
-/* FruitBasket's control block holds the native-call (NC) block: its address is in phoned/ctl (fb_ctl, fb/fbcode.h).
- * FruitBasket 0.2.3 moved it: 0.2.2 and older had it at 0xE7C2000, which is the game's own memory (FruitBasket issue #8),
- * so with no phoned/ctl (an older FruitBasket) pedswap makes no native calls at all. */
+/* Only the standalone snapshot reads phoned's control block. */
 static uint64_t g_ctl;
 static uint64_t ctl(void) { if (!g_ctl) g_ctl = fb_ctl(); return g_ctl; }
-#define NCREQ (ctl() + FB_NC_REQ)
-#define NCARGC (ctl() + FB_NC_ARGC)
-#define NCFN (ctl() + FB_NC_FN)
-#define NCRET (ctl() + FB_NC_RET)
-#define FB_NCARGS (ctl() + FB_NC_ARGS)
-#define AIDX (ctl() + 0xf2c) /* phoned call-ring index: climbs whenever the NT cave runs */
-#define NTCAVE 0x9369B00ull
 #define CAVE 0x936BCA0ull
 #define CAVE_END 0x936BF00ull
 #define REG 0xE961800ull /* streaming registry: +4 u32 bucket count, buckets of 0x58 from +0 */
 
-#define H_REQUEST 0x70A8F10ull
-#define H_RESIDENT 0x70A9020ull
-#define H_RELEASE 0x70A8E00ull
-#define H_PLAYERPED 0x707C1D0ull
-#define H_HEADING 0x6F5EAF0ull
 #define ZACH32 0xE39D5458ull /* joaat("zach"): the character-table key the model natives take (Astra, modelid.md) */
 #define ZACH64 0x045AC109D9567A91ull
 
@@ -69,55 +50,18 @@ static pid_t find(void) {
     free(buf);
     return f;
 }
-static int rd(uint64_t a, void *b, size_t n) { return kernel_proc_copyout(pid, (intptr_t)a, b, n); }
+#include "game.h"
+
+static int rd(uint64_t a, void *b, size_t n) { return fb_game_read(pid, a, b, n); }
+#ifdef PEDCORE_LIB
 static int wr(uint64_t a, const void *b, size_t n) {
     uint8_t back[1024];
-    if (n > sizeof back) return -1;
-    for (int k = 0; k < 2; k++) {
-        int r = k == 0 ? kernel_proc_copyin(pid, b, (intptr_t)a, n) : mdbg_copyin(pid, b, (intptr_t)a, n);
-        if (r == 0 && rd(a, back, n) == 0 && !memcmp(back, b, n)) return 0;
-    }
-    return -1;
+    if (n > sizeof back || phone_game_pid() != pid || phone_game_write(a, b, n)) return -1;
+    return rd(a, back, n) || memcmp(back, b, n) ? -1 : 0;
 }
-/* code pages: read/write the physical page through the kernel's direct map, found by walking the game's own page
- * tables - never a protection change (a moment without X on the shared cave page kills every thread in it) */
+#endif
 static void msleep(int ms) { struct timespec t = {ms / 1000, (ms % 1000) * 1000000L}; nanosleep(&t, NULL); }
 
-/* one native call on the script thread; ret gets NCRET's 3 slots. 0 = done */
-static int nc(const char *name, uint64_t fn, int argc, const uint64_t *args, uint64_t ret[3]) {
-    if (!ctl()) { LOG("%s: no native calls without FruitBasket 0.2.3 or newer (no %s)\n", name, FB_CTL_FILE); return -1; }
-    uint32_t st = 0;
-    for (int i = 0; i < 300; i++) {
-        if (rd(NCREQ, &st, 4)) return -1;
-        if (st == 0 || st == 3) break;
-        msleep(10);
-    }
-    if (st != 0 && st != 3) { LOG("%s: NC block busy (%u)\n", name, st); return -1; }
-    uint64_t a[16] = {0};
-    if (argc) memcpy(a, args, argc * 8);
-    uint32_t c = argc;
-    uint64_t z[3] = {0};
-    if (wr(FB_NCARGS, a, sizeof a) || wr(NCARGC, &c, 4) || wr(NCFN, &fn, 8) || wr(NCRET, z, sizeof z)) { LOG("%s: write failed\n", name); return -1; }
-    uint32_t a0 = 0, a1 = 0, req = 1;
-    rd(AIDX, &a0, 4);
-    st = req; /* the trigger: one write, no read-back (the cave may already have moved it on to 2 or 3) */
-    if (kernel_proc_copyin(pid, &st, (intptr_t)NCREQ, 4) && mdbg_copyin(pid, &st, (intptr_t)NCREQ, 4)) { LOG("%s: NCREQ write failed\n", name); return -1; }
-    for (int i = 0; i < 2000; i++) { /* 20 s: after a mid-game hot-swap the NT site has been seen to run only every few seconds */
-        msleep(10);
-        if (rd(NCREQ, &st, 4)) return -1;
-        if (st == 3) {
-            if (rd(NCRET, ret, 24)) { LOG("%s: result unreadable\n", name); return -1; }
-            rd(AIDX, &a1, 4);
-            if (i > 20) LOG("%s: served after %d ms (AIDX %#x -> %#x)\n", name, (i + 1) * 10, a0, a1);
-            LOG("%s -> %016llx %016llx %016llx\n", name, (unsigned long long)ret[0], (unsigned long long)ret[1], (unsigned long long)ret[2]);
-            return 0;
-        }
-    }
-    rd(AIDX, &a1, 4);
-    LOG("%s: no answer in 20 s (state %u; cave ran %u times meanwhile, AIDX %#x -> %#x)\n", name, st, a1 - a0, a0, a1);
-    if (st == req) { uint32_t zero = 0; wr(NCREQ, &zero, 4); }
-    return -1;
-}
 /* streaming index of a 64-bit model ID, as the game's own lookups compute it */
 static int model_index(uint64_t id, uint32_t *out) {
     uint32_t cnt;
@@ -180,7 +124,7 @@ static int do_pool(void) {
                 LOG("  e+%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n", k * 4, w[k], w[k+1], w[k+2], w[k+3], w[k+4], w[k+5], w[k+6], w[k+7]);
         } else LOG("  entry %#llx unreadable\n", (unsigned long long)e);
     }
-    /* every slot whose u32 at any offset equals H, and AIDX through the process vs through the page tables */
+    /* every slot whose u32 at any offset equals H */
     if (stride && stride <= 0x400 && cnt && cnt <= 0x20000) {
         uint8_t *all = malloc((size_t)cnt * stride);
         if (all && !rd(hdr[0], all, (size_t)cnt * stride)) {
@@ -234,6 +178,7 @@ static int do_tprobe(void) {
     LOG("  %d keys in the table\n", total);
     return 0;
 }
+#ifndef PEDCORE_LIB
 static int do_probe(void) {
     const uint64_t ids[] = {0x2FE5AF54ull, 0x257E5BACull, ZACH32, 0x33BC13BFull};
     const char *nm[] = {"lucia", "jason", "zach", "cs_zach (old)"};
@@ -241,13 +186,12 @@ static int do_probe(void) {
     for (int i = 0; i < 4; i++) {
         uint64_t m = ids[i];
         LOG("[%s %#llx]\n", nm[i], (unsigned long long)m);
-        nc("  resident 9020", H_RESIDENT, 1, &m, r);
-        nc("  valid 8CE0", 0x70A8CE0ull, 1, &m, r);
+        if (nc("  resident", H_RESIDENT, 1, &m, r) || nc("  valid", H_VALID, 1, &m, r)) return 1;
     }
     uint64_t o[3];
-    nc("PLAYER_PED_ID", H_PLAYERPED, 0, NULL, o);
-    return 0;
+    return nc("PLAYER_PED_ID", H_PLAYERPED, 0, NULL, o) != 0;
 }
+#endif
 /* the archetype pointer for a streaming registry value (game 0x747D60) */
 static uint64_t archetype(uint32_t value) {
     uint32_t j = value & 0x3FFFFF, stride = 0;
@@ -325,7 +269,7 @@ static uint32_t ped_key(uint64_t ent, uint64_t *xo, uint32_t *vo) {
 }
 static int do_keys(void) {
     uint64_t pl = 0, X; uint32_t v;
-    rd(0xE0DBCB0ull, &pl, 8);
+    rd(player_ptr, &pl, 8);
     uint32_t k = ped_key(pl, &X, &v);
     LOG("player %#llx: key %#x (link %#llx, +0x48 %#x)\n", (unsigned long long)pl, k, (unsigned long long)X, v);
     uint64_t p, hdr[6];
@@ -358,7 +302,7 @@ static int do_snap(void) {
     if (!f) return 1;
     LOG("snapshot %s\n", path);
     uint64_t pl = 0, gobj = 0, X = 0; uint32_t goff = 0, v = 0;
-    rd(0xE0DBCB0ull, &pl, 8);
+    rd(player_ptr, &pl, 8);
     if (ctl()) { rd(ctl() + 0x708, &gobj, 8); rd(ctl() + 0x710, &goff, 4); }   /* phoned's GOBJ / GOFF */
     LOG("  player %#llx key %#x, GOBJ %#llx GOFF %#x\n", (unsigned long long)pl, ped_key(pl, &X, &v), (unsigned long long)gobj, goff);
     dumpreg(f, "player", pl, 0x3000);
@@ -384,7 +328,7 @@ static int do_comps(void) {
     if (!f) return 1;
     uint32_t st = 0; uint64_t arr = 0, comp = 0, pl = 0, pp = 0, hh[2] = {0, 0};
     rd(0xE0ECE4Cull, &st, 4); rd(0xE0ECE58ull, &arr, 8); rd(0xE0ECE68ull, &comp, 8);
-    rd(0xE0DBCB0ull, &pl, 8); rd(0xEB99518ull, &pp, 8); if (pp) rd(pp, hh, sizeof hh);
+    rd(player_ptr, &pl, 8); rd(0xEB99518ull, &pp, 8); if (pp) rd(pp, hh, sizeof hh);
     LOG("components %s: %u slots per handle, table %#llx\n", path, st, (unsigned long long)comp);
     uint64_t es[3] = {pl, hh[0], hh[0] + (uint32_t)hh[1]};
     const char *en[3] = {"player", "slot0", "slot1"};
@@ -457,7 +401,7 @@ static int ensure_final(void) {
 static int do_zachs(void) {
     uint32_t idx; if (model_index(ZACH64, &idx)) return 1;
     uint64_t A = archetype(idx), p, hdr[6], pl = 0;
-    rd(0xE0DBCB0ull, &pl, 8);
+    rd(player_ptr, &pl, 8);
     if (rd(0xEB99518ull, &p, 8) || !p || rd(p, hdr, sizeof hdr)) return 1;
     uint32_t stride = (uint32_t)hdr[1], cnt = (uint32_t)(hdr[1] >> 32), mask = (uint32_t)hdr[5];
     float me[3]; int16_t mc[2]; rd(pl + 0x70, me, 12); rd(pl + 0x7c, mc, 4); me[0] += 32.0f * mc[0]; me[1] += 32.0f * mc[1];
@@ -477,21 +421,21 @@ static int do_zachs(void) {
 }
 static int do_look(void) {
     uint64_t pl = 0, pp = 0, hh[2] = {0, 0};
-    rd(0xE0DBCB0ull, &pl, 8); rd(0xEB99518ull, &pp, 8); if (pp) rd(pp, hh, sizeof hh);
+    rd(player_ptr, &pl, 8); rd(0xEB99518ull, &pp, 8); if (pp) rd(pp, hh, sizeof hh);
     look_of("player", pl);
     if (hh[0]) { look_of("slot0", hh[0]); look_of("slot1", hh[0] + (uint32_t)hh[1]); }
     return 0;
 }
+#ifndef PEDCORE_LIB
 static int do_key(void) {
     uint64_t z = 0, r[3];
-    if (nc("character key", 0x707C8D0ull, 1, &z, r)) return 1;
+    if (nc("character key", H_KEY, 1, &z, r)) return 1;
     LOG("current player's character key %#llx (Jason 0x257e5bac, Lucia 0x2fe5af54)\n", (unsigned long long)(uint32_t)r[0]);
     uint64_t pl = 0; uint32_t h = 0;
-    rd(0xE0DBCB0ull, &pl, 8); rd(pl + 0x9c, &h, 4);
+    rd(player_ptr, &pl, 8); rd(pl + 0x9c, &h, 4);
     LOG("player entity %#llx handle %#x\n", (unsigned long long)pl, h);
     return 0;
 }
-#ifndef PEDCORE_LIB /* the app (../pedswap-app) includes this file for its functions */
 int main(void) {
     mkdir("/data/pedswap", 0777);
     g = fopen("/data/pedswap/pedswap.log", "a");
@@ -503,6 +447,7 @@ int main(void) {
     LOG("---- pedswap %s at %s", cmd, ctime(&t));
     pid = find();
     if (pid <= 0) { LOG("game not running\n"); return 1; }
+    if (!resolve_game()) { LOG("Needs FruitBasket 0.2.9 and matching game addresses\n"); return 1; }
     LOG("game start %llu\n", (unsigned long long)game_start);
     if (!strcmp(cmd, "tprobe")) { int r0 = do_tprobe(); LOG("done (%d)\n", r0); return r0; } /* read-only: no NC needed */
     if (!strcmp(cmd, "pool")) { int r0 = do_pool(); LOG("done (%d)\n", r0); return r0; }
