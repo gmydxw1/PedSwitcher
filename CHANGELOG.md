@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.7
+
+- Fork build (gmydxw1): long nearby names wrap onto two lines instead of overlapping the row label
+- Copy log export: pedswap.log records donor name, model ID, part, look K/T, outfit pieces, height and walk, plus the player result; the remembered choice is also written to /data/pedswap/remembered.txt
+- Stale recovery records no longer lock the app after switching character, reloading or respawning; the old record is cleared and the current look becomes the starting point
+- Remembered look auto-reapply: if armour, clothes changes or a mission reset the copied head/body in the same session, it is staged back on (clothes are not forced over armour); detections and attempts are logged
+- Whole look is built piece by piece on the protagonist's staged look, head first, with a head-piece check and automatic restore, instead of applying the donor's look request directly (teeth-only head on some variants)
+
 ## 0.1.6
 
 - **Needs [FruitBasket 0.2.9](https://github.com/hadobedo/FruitBasket/releases/latest),** update FruitBasket too
