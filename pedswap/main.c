@@ -29,7 +29,9 @@ static uint64_t ctl(void) { if (!g_ctl) g_ctl = fb_ctl(); return g_ctl; }
 static FILE *g;
 static pid_t pid;
 static uint64_t game_start;
-#define LOG(...) (fprintf(g, __VA_ARGS__), fflush(g))
+#include <time.h>
+static double log_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (t.tv_sec % 100000) * 1000.0 + t.tv_nsec / 1e6; }
+#define LOG(...) (fprintf(g, "%10.0f ", log_ms()), fprintf(g, __VA_ARGS__), fflush(g))   /* ms: how long each step takes */
 
 static pid_t find(void) {
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};

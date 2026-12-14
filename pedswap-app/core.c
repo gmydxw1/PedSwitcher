@@ -18,6 +18,7 @@
 /* outfit natives (headswap.md) */
 #define STAGE(h) (0xB506570ull + 0x80ull * ((h) & 0xffff))
 #define NOSTAGE 0xffffffffu
+#define SPAWN_DEPTH 10.0f   /* the donor ped spawns this far under the ground */
 #define POLL_MS 50   /* how often a wait checks the game again: a step ends within a frame or two of the game finishing it */
 
 /* head and face categories (Leonida's labels, headswap.md); everything else counts as body and clothes */
@@ -396,12 +397,13 @@ static int spawn_model(struct recovery *r, int i, struct ped player, const uint6
     uint64_t arch = loaded ? archetype(idx) : 0;
     if (!arch || !protagonist(player) || ent_pos(player.ent, pos) || nc("heading", H_HEADING, 2, P, o)) goto release;
     float hd = f32(o[0]), x = pos[0] - 2.0f * sinf(hd), y = pos[1] + 2.0f * cosf(hd);
+    /* 10 m under the ground in front of the player: out of sight while its look is copied (spawned_ped finds it within 25 m) */
     if (!(fabsf(x) < 32768 && fabsf(y) < 32768 && fabsf(pos[2]) < 32768)) goto release;
     static uint32_t before[PEDS_MAX];
-    float at[3] = {x, y, pos[2]};
+    float at[3] = {x, y, pos[2] - SPAWN_DEPTH};
     int nb = peds_of(arch, before, PEDS_MAX, NULL, NULL);
     if (nb < 0 || nb >= PEDS_MAX) goto release;
-    uint64_t args[4] = {idx, bits(x), bits(y), bits(pos[2])};
+    uint64_t args[4] = {idx, bits(x), bits(y), bits(at[2])};
     if (nc("spawn", g_cave, 4, args, o)) goto release;
     d.ticket = (uint32_t)o[2];
     if (!d.ticket || d.ticket == UINT32_MAX) goto release;
