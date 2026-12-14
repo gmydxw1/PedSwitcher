@@ -859,6 +859,7 @@ struct remembered {
     time_t last_try;
 };
 static struct remembered g_rem, g_pending_rem;
+static time_t g_last_valid; /* last tick the remembered player entity was alive */
 static void save_remembered(void) {
     FILE *f = fopen(REM_FILE ".new", "w");
     if (!f) return;
@@ -1165,12 +1166,36 @@ static void guard_handle_held(struct ped player) {
 static void maybe_reapply(struct ped player) {
     if (!g_rem.active) return;
     if (g_guard_armed) { guard_beat(); asblock_on(); guard_handle_held(player); }
-    if (g_rem.pid != pid || g_rem.start != game_start || !same_ped(g_rem.player, player)) {
-        LOG("remembered copy not auto-applied: game session or player changed (\"%s\" %s)\n",
-            g_rem.name, part_name(g_rem.part));
-        clear_remember("session/player changed");
+    if (g_rem.pid != pid || g_rem.start != game_start) {
+        LOG("remembered copy not auto-applied: game session changed (\"%s\" %s)\n", g_rem.name, part_name(g_rem.part));
+        clear_remember("session changed");
         return;
     }
+    if (!same_ped(g_rem.player, player)) {
+        /* Death/respawn: same session, new entity after a short gap -> auto-restore, no re-scan.
+         * Manual load: long loading gap -> do not auto-apply; user re-scans (accepted). */
+        time_t gap = g_last_valid ? time(NULL) - g_last_valid : 999;
+        if (gap > 20) {
+            LOG("remembered copy not auto-applied: player changed after %lds (manual load?) \"%s\" %s\n",
+                (long)gap, g_rem.name, part_name(g_rem.part));
+            clear_remember("manual load / long gap");
+            return;
+        }
+        LOG("respawn detected (gap %lds): auto-restoring remembered \"%s\" %s on new entity\n",
+            (long)gap, g_rem.name, part_name(g_rem.part));
+        g_rem.player = player;
+        g_rem.stable = 0; g_rem.attempts = 0;
+        struct recovery r; uint64_t P[2];
+        if (!load_record(&r) && !player_ref(P)) {
+            stage_free(r.original); stage_free(r.edit);
+            r.original = r.edit = NOSTAGE; r.height = 0; r.walk = 0; r.player = player;
+            persist(&r);
+            keep_orig(&r, P); /* default look of the respawned protagonist */
+            save_original_pieces(player);
+        }
+        save_remembered();
+    }
+    g_last_valid = time(NULL);
     if (!rem_mismatch(player)) { g_rem.stable = 0; return; }
     if (++g_rem.stable < 2) {
         LOG("look reset suspected: remembered \"%s\" %s pieces missing, confirming on next check\n",
