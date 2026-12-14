@@ -57,6 +57,7 @@ static uint64_t protag_arch(int c) { return arch_of_model(c == CH_JASON ? M_JASO
 /* ---- the ped list ---- */
 int core_npeds(void) { return NPEDS; }
 const char *core_ped_name(int i) { return i >= 0 && i < NPEDS ? PEDS[i].name : "?"; }
+uint64_t core_ped_model(int i) { return i >= 0 && i < NPEDS ? PEDS[i].id : 0; }
 int core_ped_find(const char *name) { for (int i = 0; i < NPEDS; i++) if (!strcmp(PEDS[i].name, name)) return i; return 0; }
 /* archetype -> ped index (only loaded models have an archetype: misses are retried at most every 10 s) */
 static uint64_t g_parch[NPEDS];
@@ -171,6 +172,7 @@ static int other(struct ped p) {
 }
 
 #define NEARMAX 16
+static void maybe_reapply(struct ped player);
 int core_refresh(struct action *current, struct nearby *list, int max, char *name, int size) {
     snprintf(name, size, "-");
     if (!ready()) return 0;
@@ -182,6 +184,7 @@ int core_refresh(struct action *current, struct nearby *list, int max, char *nam
     if (!c) { snprintf(name, size, "someone else"); return 0; }
     current->pid = pid; current->start = game_start; current->player = player;
     snprintf(name, size, "%s", c == CH_JASON ? "Jason" : "Lucia");
+    maybe_reapply(player);
     if (max > NEARMAX) max = NEARMAX;
     if (max <= 0 || !pool(0xEB99518ull, hdr)) return 0;
     float dist[NEARMAX], me[3];
@@ -213,6 +216,9 @@ int core_refresh(struct action *current, struct nearby *list, int max, char *nam
         int i = ped_of_arch(A);
         const char *nm = A == protag_arch(CH_JASON) ? "Jason" : A == protag_arch(CH_LUCIA) ? "Lucia" : i >= 0 ? PEDS[i].name : "Someone";
         snprintf(list[k].label, 48, "%s \xc2\xb7 %d m", nm, (int)(dist[k] + 0.5f));
+        snprintf(list[k].name, sizeof list[k].name, "%s", nm);
+        list[k].index = i;
+        list[k].model = i >= 0 ? PEDS[i].id : A == protag_arch(CH_JASON) ? M_JASON : A == protag_arch(CH_LUCIA) ? M_LUCIA : 0;
     }
     return n;
 }
@@ -480,7 +486,57 @@ static const char *part_name(int part) {
     return part == PART_HEAD ? "head" : part == PART_BODY ? "body" : part == PART_CLOTHES ? "clothes" : part == PART_NONHEAD ? "body and clothes" :
            part == PART_HEIGHT ? "height" : part == PART_WALK ? "walk" : "whole look";
 }
-static int part_match(int part, uint32_t c, int in_both) { int p = part_of(c, in_both); return part == PART_NONHEAD ? p != PART_HEAD : p == part; }
+static int part_match(int part, uint32_t c, int in_both) {
+    int p = part_of(c, in_both);
+    return part == PART_WHOLE ? 1 : part == PART_NONHEAD ? p != PART_HEAD : p == part;
+}
+static float base_scale(uint64_t e);
+static uint32_t walk_of(struct ped p);
+static int has_head_piece(uint64_t e) {
+    static uint32_t cs[128];
+    static uint64_t ps[128];
+    int n = pieces(e, cs, ps, 128);
+    if (n < 0) return -1;
+    for (int i = 0; i < n; i++) if (part_of(cs[i], 1) == PART_HEAD) return 1;
+    return 0;
+}
+static void log_pieces(const char *tag, uint64_t e) {
+    static uint32_t cs[128];
+    static uint64_t ps[128];
+    int n = pieces(e, cs, ps, 128);
+    if (n < 0) { LOG("%s pieces: unreadable\n", tag); return; }
+    LOG("%s pieces: %d\n", tag, n);
+    for (int i = 0; i < n; i++)
+        LOG("%s piece %d: cat=%#010x part=%s item=%#010x variant=%#010x pair=%#018llx\n", tag, i, cs[i],
+            part_name(part_of(cs[i], 1)), (uint32_t)ps[i], (uint32_t)(ps[i] >> 32), (unsigned long long)ps[i]);
+}
+/* Fork addition: nearby labels used to exist only on the phone screen, so a copy could not be
+ * identified afterwards. Record who was copied and the exact look data, before and after. */
+static void log_copy_details(const char *tag, const struct action *a, struct ped d) {
+    uint64_t K = 0;
+    uint32_t T = 0;
+    int have_look = !look_req(d.ent, &K, &T);
+    LOG("%s donor: name=\"%s\" index=%d model=%#018llx source=%s part=%s handle=%#x ent=%#llx arch=%#llx "
+        "height=%.4f walk=%#010x look=%s K=%#018llx T=%#010x\n",
+        tag, a->donor_name[0] ? a->donor_name : "unknown", a->donor_index,
+        (unsigned long long)a->donor_model, a->kind == CORE_COPYNEAR ? "nearby" : "list",
+        part_name(a->part), d.handle, (unsigned long long)d.ent, (unsigned long long)d.arch,
+        base_scale(d.ent), walk_of(d), have_look ? "read" : "unreadable",
+        (unsigned long long)K, T);
+    log_pieces(tag, d.ent);
+}
+static void log_player_result(const struct action *a, int rc) {
+    uint64_t K = 0;
+    uint32_t T = 0;
+    int have_look = !look_req(a->player.ent, &K, &T);
+    LOG("copy result: rc=%d donor=\"%s\" model=%#018llx part=%s player_height=%.4f player_walk=%#010x "
+        "player_look=%s K=%#018llx T=%#010x head_piece=%d msg=\"%s\"\n",
+        rc, a->donor_name[0] ? a->donor_name : "unknown", (unsigned long long)a->donor_model,
+        part_name(a->part), base_scale(a->player.ent), walk_of(a->player),
+        have_look ? "read" : "unreadable", (unsigned long long)K, T,
+        has_head_piece(a->player.ent), g_msg);
+    log_pieces("player-after", a->player.ent);
+}
 static int stage_valid(uint32_t h) {
     uint32_t gen = 0;
     if ((h & 0xffff) == 0xffff || rd(STAGE(h) + 0x78, &gen, 4)) return 0;
@@ -579,34 +635,50 @@ static int release_edit(struct recovery *r) {
 static int look_from(struct recovery *r, const uint64_t P[2], struct ped d, int part) {
     uint64_t q[2] = {0}, pl = r->player.ent;
     if (!other(d)) { say("That ped is gone"); return -1; }
-    if (part == PART_WHOLE) {
-        uint32_t T;
-        if (look_req(d.ent, q, &T) || !other(d)) { say("Can't read their look"); return -1; }
-        q[1] = T;
-        return apply(r, P, q);
-    }
+    /* Fork change: "whole look" used to apply the donor's own look request (K/T) directly to the
+     * protagonist. On some ambient variants that left teeth with no head mesh, while the K/T check
+     * still passed. Build the whole look piece by piece on the protagonist's staged look instead,
+     * head pieces first, and verify a head piece is present afterwards. */
     static uint32_t pc[128], dc[128];
     static uint64_t pp[128], dp[128];
     int np = pieces(pl, pc, pp, 128), nd = pieces(d.ent, dc, dp, 128);
     if (np < 0 || nd < 0 || !other(d) || !still_player(r->player, P)) { say("Can't read the looks"); return -1; }
+    if ((part == PART_WHOLE || part == PART_HEAD) && has_head_piece(d.ent) != 1) {
+        say("Can't read their head. Copy body and clothes separately.");
+        return -1;
+    }
     uint32_t h = stage_player(P);
     if (h == NOSTAGE) { say("No free look slot"); return -1; }
     r->edit = h;
     if (persist(r)) { stage_free(h); r->edit = NOSTAGE; return -1; }
     uint64_t args[2] = {h}, o[3];
     int result = -1, changed = 0;
-    for (int i = 0; i < np; i++) {
-        if (!part_match(part, pc[i], has_cat(dc, nd, pc[i]))) continue;
-        changed = 1; args[1] = (uint32_t)pp[i];
-        if (nc("stage remove", H_STAGE_RM, 2, args, o) || !(o[0] & 0xff)) goto failed;
-    }
-    for (int i = 0; i < nd; i++) {
-        if (!part_match(part, dc[i], has_cat(pc, np, dc[i]))) continue;
-        changed = 1; args[1] = dp[i];
-        if (nc("stage add", H_STAGE_ADD, 2, args, o) || !(o[0] & 0xff)) goto failed;
-    }
+    /* Remove non-head first, add donor head first: never stage a look with body/clothes but no head. */
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < np; i++) {
+            if (!part_match(part, pc[i], has_cat(dc, nd, pc[i]))) continue;
+            if ((part_of(pc[i], has_cat(dc, nd, pc[i])) == PART_HEAD) != (pass == 1)) continue;
+            changed = 1; args[1] = (uint32_t)pp[i];
+            if (nc("stage remove", H_STAGE_RM, 2, args, o) || !(o[0] & 0xff)) goto failed;
+        }
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < nd; i++) {
+            if (!part_match(part, dc[i], has_cat(pc, np, dc[i]))) continue;
+            if ((part_of(dc[i], has_cat(pc, np, dc[i])) == PART_HEAD) != (pass == 0)) continue;
+            changed = 1; args[1] = dp[i];
+            if (nc("stage add", H_STAGE_ADD, 2, args, o) || !(o[0] & 0xff)) goto failed;
+        }
     if (!changed || finalize(h, q)) goto failed;
     result = apply(r, P, q);
+    if (!result && (part == PART_WHOLE || part == PART_HEAD) && has_head_piece(pl) != 1) {
+        uint64_t orig[2];
+        LOG("head piece missing after %s copy; restoring original look\n", part_name(part));
+        if (!stage_request(r->original, orig) && !apply(r, P, orig))
+            say("Their head didn't load. Your own look is back; copy body and clothes separately.");
+        else
+            say("Their head didn't load. Use Back to my own look.");
+        result = -1;
+    }
     goto out;
 failed:
     say("Couldn't build the new look");
@@ -752,6 +824,171 @@ static int look_reset(struct recovery *r, const uint64_t P[2]) {
     return 0;
 }
 
+/* Fork addition: remember the last successful copy in this game session. Equipping armour, changing
+ * clothes or a mission can make the game rebuild the protagonist's base look and drop the copied
+ * head/body. The worker refreshes every few seconds; if the remembered head/body pieces are gone on
+ * two checks in a row, stage them back on. Clothes are not forced back over armour: for whole/body
+ * and clothes copies only head+body pieces are re-applied, so armour stays worn. Height/walk are
+ * re-applied when they revert. Every detection and attempt is logged. Auto-reapply only runs for the
+ * same game process and player entity as the copy, where the original-look recovery stage is valid;
+ * the remembered choice is also written to remembered.txt for identification after a restart. */
+#define REM_FILE REC_DIR "/remembered.txt"
+struct remembered {
+    int active, pid, part, index, npieces, stable, attempts;
+    uint64_t start, model, K;
+    uint32_t T, walk;
+    float height;
+    struct ped player;
+    char name[64];
+    uint32_t cats[128];
+    uint64_t pairs[128];
+    time_t last_try;
+};
+static struct remembered g_rem, g_pending_rem;
+static void save_remembered(void) {
+    FILE *f = fopen(REM_FILE ".new", "w");
+    if (!f) return;
+    fprintf(f, "version=1\npid=%d\nstart=%llu\nplayer_ent=%llu\nplayer_arch=%llu\nplayer_handle=%u\n",
+            g_rem.pid, (unsigned long long)g_rem.start, (unsigned long long)g_rem.player.ent,
+            (unsigned long long)g_rem.player.arch, g_rem.player.handle);
+    fprintf(f, "name=%s\nindex=%d\nmodel=%llu\npart=%d (%s)\nheight=%.4f\nwalk=%u\nlook_K=%llu\nlook_T=%u\npieces=%d\n",
+            g_rem.name, g_rem.index, (unsigned long long)g_rem.model, g_rem.part, part_name(g_rem.part),
+            g_rem.height, g_rem.walk, (unsigned long long)g_rem.K, g_rem.T, g_rem.npieces);
+    for (int i = 0; i < g_rem.npieces; i++)
+        fprintf(f, "piece cat=%u item=%u variant=%u pair=%llu\n", g_rem.cats[i],
+                (uint32_t)g_rem.pairs[i], (uint32_t)(g_rem.pairs[i] >> 32),
+                (unsigned long long)g_rem.pairs[i]);
+    if (fclose(f) || rename(REM_FILE ".new", REM_FILE)) remove(REM_FILE ".new");
+}
+static void load_remembered(void) {
+    FILE *f = fopen(REM_FILE, "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof line, f)) LOG("remembered.txt: %s", line);
+    fclose(f);
+}
+static void capture_remember(const struct action *a, struct ped d) {
+    memset(&g_pending_rem, 0, sizeof g_pending_rem);
+    g_pending_rem.pid = pid;
+    g_pending_rem.start = game_start;
+    g_pending_rem.player = a->player;
+    g_pending_rem.part = a->part;
+    g_pending_rem.index = a->donor_index;
+    g_pending_rem.model = a->donor_model;
+    snprintf(g_pending_rem.name, sizeof g_pending_rem.name, "%s",
+             a->donor_name[0] ? a->donor_name : "unknown");
+    look_req(d.ent, &g_pending_rem.K, &g_pending_rem.T);
+    g_pending_rem.height = base_scale(d.ent);
+    g_pending_rem.walk = walk_of(d);
+    int n = pieces(d.ent, g_pending_rem.cats, g_pending_rem.pairs, 128);
+    g_pending_rem.npieces = n > 0 ? n : 0;
+}
+static void activate_remember(const struct action *a) {
+    if (g_pending_rem.pid != pid || g_pending_rem.start != game_start ||
+        !same_ped(g_pending_rem.player, a->player)) return;
+    g_rem = g_pending_rem;
+    g_rem.active = 1;
+    save_remembered();
+    LOG("remembered copy: name=\"%s\" model=%#018llx part=%s pieces=%d height=%.4f walk=%#010x; "
+        "auto-reapply armed for this session\n", g_rem.name, (unsigned long long)g_rem.model,
+        part_name(g_rem.part), g_rem.npieces, g_rem.height, g_rem.walk);
+}
+static void clear_remember(const char *why) {
+    if (g_rem.active) LOG("remembered copy cleared: %s (was \"%s\" %s)\n", why, g_rem.name, part_name(g_rem.part));
+    memset(&g_rem, 0, sizeof g_rem);
+    remove(REM_FILE);
+}
+static int rem_relevant(uint32_t cat) {
+    int p = part_of(cat, 1);
+    if (g_rem.part == PART_HEAD) return p == PART_HEAD;
+    if (g_rem.part == PART_BODY) return p == PART_BODY;
+    if (g_rem.part == PART_WHOLE || g_rem.part == PART_NONHEAD) return p != PART_CLOTHES;
+    return 0; /* clothes/height/walk handled separately or not forced */
+}
+static int rem_mismatch(struct ped player) {
+    if (g_rem.part == PART_HEIGHT) return g_rem.height > 0 && base_scale(player.ent) != g_rem.height;
+    if (g_rem.part == PART_WALK) return g_rem.walk && walk_of(player) && walk_of(player) != g_rem.walk;
+    if (g_rem.part == PART_CLOTHES) return 0;
+    static uint32_t cs[128];
+    static uint64_t ps[128];
+    int n = pieces(player.ent, cs, ps, 128), relevant = 0;
+    if (n < 0) return 0;
+    for (int i = 0; i < g_rem.npieces; i++) {
+        if (!rem_relevant(g_rem.cats[i])) continue;
+        relevant++;
+        int found = 0;
+        for (int k = 0; k < n; k++) if (cs[k] == g_rem.cats[i] && ps[k] == g_rem.pairs[i]) found = 1;
+        if (!found) return 1;
+    }
+    return relevant == 0 ? 0 : 0;
+}
+static int reapply_remembered(struct ped player) {
+    struct recovery r;
+    uint64_t P[2];
+    if (load_record(&r) || !same_ped(r.player, player) || player_ref(P) || !still_player(player, P)) {
+        LOG("auto-reapply skipped: recovery record does not match current player\n");
+        return -1;
+    }
+    if (g_rem.part == PART_HEIGHT) return set_scale(player, P, g_rem.height, 0);
+    if (g_rem.part == PART_WALK) return set_walk(player, P, g_rem.walk);
+    static uint32_t pc[128];
+    static uint64_t pp[128];
+    int np = pieces(player.ent, pc, pp, 128);
+    if (np < 0) return -1;
+    uint32_t h = stage_player(P);
+    if (h == NOSTAGE) return -1;
+    uint64_t args[2] = {h}, o[3], q[2];
+    int changed = 0, result = -1;
+    for (int i = 0; i < np; i++) {
+        if (!rem_relevant(pc[i])) continue;
+        changed = 1; args[1] = (uint32_t)pp[i];
+        if (nc("stage remove", H_STAGE_RM, 2, args, o) || !(o[0] & 0xff)) goto out;
+    }
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < g_rem.npieces; i++) {
+            if (!rem_relevant(g_rem.cats[i])) continue;
+            if ((part_of(g_rem.cats[i], 1) == PART_HEAD) != (pass == 0)) continue;
+            changed = 1; args[1] = g_rem.pairs[i];
+            if (nc("stage add", H_STAGE_ADD, 2, args, o) || !(o[0] & 0xff)) goto out;
+        }
+    if (!changed || finalize(h, q)) goto out;
+    result = apply(&r, P, q);
+    if (!result && has_head_piece(player.ent) != 1) {
+        LOG("auto-reapply: head piece missing afterwards\n");
+        result = -1;
+    }
+out:
+    stage_free(h);
+    return result;
+}
+static void maybe_reapply(struct ped player) {
+    if (!g_rem.active) return;
+    if (g_rem.pid != pid || g_rem.start != game_start || !same_ped(g_rem.player, player)) {
+        LOG("remembered copy not auto-applied: game session or player changed (\"%s\" %s)\n",
+            g_rem.name, part_name(g_rem.part));
+        clear_remember("session/player changed");
+        return;
+    }
+    if (!rem_mismatch(player)) { g_rem.stable = 0; return; }
+    if (++g_rem.stable < 2) {
+        LOG("look reset suspected: remembered \"%s\" %s pieces missing, confirming on next check\n",
+            g_rem.name, part_name(g_rem.part));
+        return;
+    }
+    time_t now = time(NULL);
+    if (now - g_rem.last_try < 10 || g_rem.attempts >= 20) return;
+    g_rem.last_try = now;
+    g_rem.attempts++;
+    char saved_msg[sizeof g_msg];
+    snprintf(saved_msg, sizeof saved_msg, "%s", g_msg);
+    LOG("look reset detected (armour/clothes/mission?): re-applying remembered \"%s\" %s, attempt %d\n",
+        g_rem.name, part_name(g_rem.part), g_rem.attempts);
+    int rc = reapply_remembered(player);
+    LOG("auto-reapply %s for \"%s\" %s\n", rc ? "failed" : "done", g_rem.name, part_name(g_rem.part));
+    snprintf(g_msg, sizeof g_msg, "%s", saved_msg);
+    g_rem.stable = 0;
+}
+
 static int copy(struct recovery *r, const struct action *a, const uint64_t P[2]) {
     struct ped d = a->donor;
     if (a->kind == CORE_COPYPED) {
@@ -773,6 +1010,8 @@ static int copy(struct recovery *r, const struct action *a, const uint64_t P[2])
     if (dx * dx + dy * dy + dz * dz > 60 * 60 || !still_player(a->player, P)) {
         say("Pick someone nearby again"); return -1;
     }
+    log_copy_details("copy", a, d);
+    capture_remember(a, d);
     if (a->part == PART_HEIGHT) {
         float want = base_scale(d.ent);
         if (!other(d)) { say("That ped is gone"); return -1; }
@@ -803,9 +1042,28 @@ static int do_action(const struct action *a) {
         return rc;
     }
     if (player_ref(P) || !protagonist(a->player)) { say("Switch back to Jason or Lucia first"); return -1; }
-    if (r.player.ent && !same_ped(a->player, r.player)) { say("Reset the original character first"); return -1; }
+    if (r.player.ent && !same_ped(a->player, r.player)) {
+        /* Fork fix: the old record used to block even Back to my own look, locking the app after a
+         * character switch / reload / respawn. Abandon the stale record instead. The current look
+         * becomes the new starting point on the next copy, so say so and make the player tap again. */
+        LOG("stale recovery record abandoned: recorded player handle %#x, current %#x\n",
+            r.player.handle, a->player.handle);
+        stage_free(r.original);
+        stage_free(r.edit);
+        r.original = r.edit = NOSTAGE;
+        r.height = 0; r.walk = 0; r.player = (struct ped){0};
+        clear_remember("stale recovery record");
+        if (persist(&r)) return -1;
+        if (a->kind == CORE_RESET) { say("Old recovery cleared. This look is your starting point now."); return 0; }
+        say("Old recovery cleared. Tap again to copy onto this look.");
+        return -1;
+    }
     if (release_edit(&r)) return -1;
-    if (a->kind == CORE_RESET) return look_reset(&r, P);
+    if (a->kind == CORE_RESET) {
+        int rc = look_reset(&r, P);
+        if (!rc) clear_remember("back to own look");
+        return rc;
+    }
     if (a->kind != CORE_COPYPED && a->kind != CORE_COPYNEAR) { say("Stand-ins unavailable"); return -1; }
     if (a->kind == CORE_COPYPED && r.donor.ticket) { say("Remove the leftover ped first"); return -1; }
     if (a->kind == CORE_COPYNEAR && !other(a->donor)) { say("That ped is gone"); return -1; }
@@ -821,8 +1079,11 @@ static int do_action(const struct action *a) {
         if (r.original == NOSTAGE && !r.height && !r.walk && r.edit == NOSTAGE) r.player = (struct ped){0};
         persist(&r);
     }
+    if (!rc) activate_remember(a);
+    log_player_result(a, rc);
     if (a->kind == CORE_COPYPED && r.donor.ticket && cleanup(&r)) return -1;
     if (!rc && a->part == PART_WALK && g_walk_same) say("You already walk like them");
+    else if (!rc && a->donor_name[0]) say("Copied %s from %s", part_name(a->part), a->donor_name);
     else if (!rc) say("Copied their %s", part_name(a->part));
     return rc;
 }
@@ -847,4 +1108,6 @@ int core_do(const struct action *a) {
 void core_init(FILE *log) {
     g = log;
     LOG("Appearance only. Stand-ins unavailable, saving untouched.\n");
+    LOG("Fork build: wrapped names, donor log export, stale-recovery unlock, remembered auto-reapply.\n");
+    load_remembered();
 }
