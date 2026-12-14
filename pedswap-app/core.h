@@ -20,6 +20,7 @@ void core_init(FILE *log);
 int core_game_matches(void);
 int core_refresh(struct action *current, struct nearby *list, int max, char *name, int size);
 int core_do(const struct action *a);
+void core_tick(void);
 const char *core_msg(void);
 int core_npeds(void);
 const char *core_ped_name(int i);
