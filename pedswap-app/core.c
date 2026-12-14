@@ -485,6 +485,12 @@ static int part_of(uint32_t c, int in_both) {
         if (CATS[i].cat == c) return CATS[i].sec <= 1 ? PART_HEAD : CATS[i].sec <= 6 ? PART_CLOTHES : PART_BODY;
     return in_both ? PART_BODY : PART_CLOTHES;
 }
+/* armour / mask categories: never removed by copy, re-apply or save-restore */
+static int is_armour(uint32_t c) {
+    return c == 0xF8BB65BEu /* Armor Torso */ || c == 0x23858DCEu /* Armor Arm */ ||
+           c == 0x8E88BCDEu /* Armor Leg */ || c == 0x485EE834u /* Vests */ ||
+           c == 0x7505EF42u /* Masks */;
+}
 static int has_cat(const uint32_t *cs, int n, uint32_t c) { for (int i = 0; i < n; i++) if (cs[i] == c) return 1; return 0; }
 static const char *part_name(int part) {
     return part == PART_HEAD ? "head" : part == PART_BODY ? "body" : part == PART_CLOTHES ? "clothes" : part == PART_NONHEAD ? "body and clothes" :
@@ -664,7 +670,7 @@ static int look_from(struct recovery *r, const uint64_t P[2], struct ped d, int 
     /* Remove non-head first, add donor head first: never stage a look with body/clothes but no head. */
     for (int pass = 0; pass < 2; pass++)
         for (int i = 0; i < np; i++) {
-            if (!part_match(part, pc[i], has_cat(dc, nd, pc[i]))) continue;
+            if (is_armour(pc[i]) || !part_match(part, pc[i], has_cat(dc, nd, pc[i]))) continue;
             if ((part_of(pc[i], has_cat(dc, nd, pc[i])) == PART_HEAD) != (pass == 1)) continue;
             changed = 1; args[1] = (uint32_t)pp[i];
             if (nc("stage remove", H_STAGE_RM, 2, args, o) || !(o[0] & 0xff)) goto failed;
@@ -949,8 +955,10 @@ static int reapply_remembered(struct ped player) {
     if (h == NOSTAGE) return -1;
     uint64_t args[2] = {h}, o[3], q[2];
     int changed = 0, result = -1;
+    for (int i = 0; i < np; i++)
+        if (is_armour(pc[i])) LOG("auto-reapply: keeping armour piece cat=%#010x item=%#010x variant=%#010x\n", pc[i], (uint32_t)pp[i], (uint32_t)(pp[i] >> 32));
     for (int i = 0; i < np; i++) {
-        if (!rem_relevant(pc[i])) continue;
+        if (is_armour(pc[i]) || !rem_relevant(pc[i])) continue;
         changed = 1; args[1] = (uint32_t)pp[i];
         if (nc("stage remove", H_STAGE_RM, 2, args, o) || !(o[0] & 0xff)) goto out;
     }
@@ -1095,12 +1103,13 @@ static int restore_original_pieces(struct ped player, const uint64_t P[2]) {
     uint64_t args[2] = {h}, o[3], q[2];
     int result = -1;
     for (int i = 0; i < np; i++) {
+        if (is_armour(pc[i])) { LOG("save guard: keeping armour piece cat=%#010x item=%#010x\n", pc[i], (uint32_t)pp[i]); continue; }
         args[1] = (uint32_t)pp[i];
         if (nc("stage remove", H_STAGE_RM, 2, args, o) || !(o[0] & 0xff)) goto out;
     }
     for (int pass = 0; pass < 2; pass++)
         for (int i = 0; i < n; i++) {
-            if ((part_of(cs[i], 1) == PART_HEAD) != (pass == 0)) continue;
+            if (is_armour(cs[i]) || (part_of(cs[i], 1) == PART_HEAD) != (pass == 0)) continue;
             args[1] = ps[i];
             if (nc("stage add", H_STAGE_ADD, 2, args, o) || !(o[0] & 0xff)) goto out;
         }
