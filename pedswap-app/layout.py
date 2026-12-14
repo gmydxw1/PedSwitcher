@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(FB, 'apps'))
 from author import ABOUT, CREDITS
 
 app = App(name='PedSwitcher', slug='pedswap', glyph='APP_ICON_CONTACTS_SMALL', icon=os.path.join(os.path.dirname(__file__), 'icon.png'),
-          about=ABOUT, credits=CREDITS, version='0.1.6', changes="Needs FruitBasket 0.2.9. Says when you already walk like them.",
+          about=ABOUT, credits=CREDITS, version='0.1.7', changes="Fork: wrapped long names, donor log export, stale-recovery unlock, remembered look auto-reapply after armour/clothes resets, whole look built piece by piece with head check.",
           game='01.002.001',
           requires=[('FruitBasket 0.2.9 or newer', 'github.com/hadobedo/FruitBasket')],
           description="Copy another ped's look onto Jason or Lucia", **look.app_args())
@@ -25,8 +25,8 @@ def link(name, text_, n, sep=True, value=None):
          label('TXT_Cell', text_, 'WIDGET_SUBHEADER_TEXT', LP(ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(x, 0, pt(30), 0)), color=look.INK if value is not None else look.LINK, size=pt(17)),
          label('TXT_Chev', '\u203a', 'WIDGET_SUBHEADER_TEXT', LP(ha='HALIGN_RIGHT', va='VALIGN_CENTER', m=(0, 0, pt(15), 0)), color=look.GRAY, size=pt(22), halign='RIGHT')]
     if value is not None:
-        k.append(label('TXT_Value', ' ', 'WIDGET_SUBHEADER_TEXT', LP(ha='HALIGN_RIGHT', va='VALIGN_CENTER', m=(0, 0, pt(36), 0)), color=look.GRAY, size=pt(17),
-                       halign='RIGHT', binding=bind_text(TEXT(value))))
+        k.append(label('TXT_Value', ' ', 'WIDGET_SUBHEADER_TEXT', LP(ha='HALIGN_RIGHT', va='VALIGN_CENTER', m=(pt(120), 0, pt(36), 0)), color=look.GRAY, size=pt(15),
+                       halign='RIGHT', wrap=True, binding=bind_text(TEXT(value))))
     if sep: k.append(look.hair('RECT_Sep', LP(h=3, va='VALIGN_BOTTOM', m=(x, 0, 0, 0))))
     return panel(name, k, LP(h=pt(44)), page_link(n))
 def button(name, text_, ev, sep=True): return look.cell(name, text_, text_color=look.LINK, ev=ev, sep=sep)
