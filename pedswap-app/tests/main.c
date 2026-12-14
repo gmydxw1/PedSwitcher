@@ -33,3 +33,6 @@ static float f32(uint64_t n) { return 0; }
 static uint64_t bits(float f) { return 0; }
 static int rd(uint64_t addr, void *buf, size_t len);
 static int wr(uint64_t addr, const void *buf, size_t len);
+#define PH_CODE_OK 0
+static const char *fb_code_err(int st) { return "test"; }
+static int fb_rodata_write(const char *tag, uint64_t addr, const void *bytes, const void *old, uint32_t n) { return 0; }
