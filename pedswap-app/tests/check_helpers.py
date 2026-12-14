@@ -17,7 +17,7 @@ def check(name, data):
     assert embedded == data and f'{name}_bin_len = {len(data)};' in header, name + '.h is stale'
 
 
-for helper in ('model', 'final', 'sid'):
+for helper in ('model', 'final', 'sid', 'guard'):
     check(helper, assemble(helper))
 spawn = assemble('spawn')
 assert len(spawn) <= 0xf0
