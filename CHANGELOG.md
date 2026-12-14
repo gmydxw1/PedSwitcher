@@ -2,7 +2,7 @@
 
 ## 0.1.6
 
-- **Needs [FruitBasket 0.2.9](https://github.com/hadobedo/FruitBasket/releases/latest)!** Update FruitBasket too
+- **Needs [FruitBasket 0.2.9](https://github.com/hadobedo/FruitBasket/releases/latest),** update FruitBasket too
 - Changing your look, height or walk should be much quicker, and you no longer see the ped pop up in front of you while it copies them
 - Says when you already walk like them
 
