@@ -992,7 +992,9 @@ out:
 #define SAVEQ_COUNT 0xC45D768ull
 #define ASBLOCK 0xC443071ull
 #define ASBLOCKF REC_DIR "/asblock.bin"
-#define ORIG_FILE REC_DIR "/original.txt"
+static const char *orig_file(struct ped player) {
+    return protagonist(player) == CH_JASON ? REC_DIR "/original-jason.txt" : REC_DIR "/original-lucia.txt";
+}
 static const uint64_t SAVE_VT[4][2] = {{0xA5BDFE0ull, 0x698FA30ull}, {0xA5BDFA0ull, 0x698EEC0ull},
                                        {0xA5BE0E0ull, 0x69907E0ull}, {0xA5BE120ull, 0x6990C90ull}};
 static const char *const SAVE_TAG[4] = {"ps.save0", "ps.save1", "ps.save2", "ps.save3"};
@@ -1072,19 +1074,20 @@ static void save_original_pieces(struct ped player) {
     static uint32_t cs[128]; static uint64_t ps[128];
     int n = pieces(player.ent, cs, ps, 128);
     if (n < 0) return;
-    FILE *f = fopen(ORIG_FILE ".new", "w");
+    char tmp[128]; snprintf(tmp, sizeof tmp, "%s.new", orig_file(player));
+    FILE *f = fopen(tmp, "w");
     if (!f) return;
     fprintf(f, "version=1\npid=%d\nstart=%llu\npieces=%d\n", pid, (unsigned long long)game_start, n);
     for (int i = 0; i < n; i++)
         fprintf(f, "piece cat=%u item=%u variant=%u pair=%llu\n", cs[i], (uint32_t)ps[i],
                 (uint32_t)(ps[i] >> 32), (unsigned long long)ps[i]);
-    if (fclose(f) || rename(ORIG_FILE ".new", ORIG_FILE)) remove(ORIG_FILE ".new");
+    if (fclose(f) || rename(tmp, orig_file(player))) remove(tmp);
     else LOG("save guard: default pieces persisted (%d)\n", n);
 }
 static int restore_original_pieces(struct ped player, const uint64_t P[2]) {
     static uint32_t cs[128]; static uint64_t ps[128];
     int n = 0;
-    FILE *f = fopen(ORIG_FILE, "r");
+    FILE *f = fopen(orig_file(player), "r");
     if (!f) return -1;
     char line[256];
     while (fgets(line, sizeof line, f) && n < 128) {
@@ -1180,7 +1183,7 @@ static void maybe_reapply(struct ped player) {
     g_rem.attempts++;
     char saved_msg[sizeof g_msg];
     snprintf(saved_msg, sizeof saved_msg, "%s", g_msg);
-    LOG("look reset detected (armour/clothes/mission?): re-applying remembered \"%s\" %s, attempt %d\n",
+    LOG("look reset detected (armour/clothes/mission/cutscene?): re-applying remembered \"%s\" %s, attempt %d\n",
         g_rem.name, part_name(g_rem.part), g_rem.attempts);
     int rc = reapply_remembered(player);
     LOG("auto-reapply %s for \"%s\" %s\n", rc ? "failed" : "done", g_rem.name, part_name(g_rem.part));
