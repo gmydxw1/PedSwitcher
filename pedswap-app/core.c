@@ -9,6 +9,7 @@
 #include "peds.h"
 #include "cats.h"
 #include "sid.h" /* the script-id cave (../pedswap/sid.asm) */
+#include "guard.h" /* the autosave guard (../pedswap/guard.asm, restored from v0.1) */
 #include "model.h" /* models by ID (../pedswap/model.asm): any ped, not only those with a character key */
 
 #define K_JASON 0x072b3ff4u /* character-link keys read live */
@@ -173,6 +174,9 @@ static int other(struct ped p) {
 
 #define NEARMAX 16
 static void maybe_reapply(struct ped player);
+static void save_original_pieces(struct ped player);
+static int guard_arm(void);
+static void guard_disarm(void);
 int core_refresh(struct action *current, struct nearby *list, int max, char *name, int size) {
     snprintf(name, size, "-");
     if (!ready()) return 0;
@@ -492,13 +496,17 @@ static int part_match(int part, uint32_t c, int in_both) {
 }
 static float base_scale(uint64_t e);
 static uint32_t walk_of(struct ped p);
+/* Strict head check: hair/brows/teeth alone are not a head. The four HEAD_CATS with no wardrobe
+ * section are the head mesh / eyes / teeth group; require at least two of them, so teeth left
+ * floating after a barber/armour rebuild no longer counts as "has head". */
 static int has_head_piece(uint64_t e) {
     static uint32_t cs[128];
     static uint64_t ps[128];
-    int n = pieces(e, cs, ps, 128);
+    int n = pieces(e, cs, ps, 128), mesh = 0;
     if (n < 0) return -1;
-    for (int i = 0; i < n; i++) if (part_of(cs[i], 1) == PART_HEAD) return 1;
-    return 0;
+    for (int i = 0; i < n; i++)
+        if (cs[i] == 0x378AD10Cu || cs[i] == 0x84533F51u || cs[i] == 0xEA24B45Eu || cs[i] == 0x96EDAE5Cu) mesh++;
+    return mesh >= 2 ? 1 : 0;
 }
 static void log_pieces(const char *tag, uint64_t e) {
     static uint32_t cs[128];
@@ -618,7 +626,7 @@ static int keep_orig(struct recovery *r, const uint64_t P[2]) {
         uint32_t h = stage_player(P);
         if (h != NOSTAGE && !finalize(h, q) && !look_ready(q) && still_player(r->player, P)) {
             r->original = h;
-            if (!persist(r)) { LOG("original look ready %#x\n", h); return 0; }
+            if (!persist(r)) { save_original_pieces(r->player); LOG("original look ready %#x\n", h); return 0; }
             r->original = NOSTAGE;
         }
         stage_free(h);
@@ -889,11 +897,13 @@ static void activate_remember(const struct action *a) {
     g_rem = g_pending_rem;
     g_rem.active = 1;
     save_remembered();
+    if (guard_arm()) LOG("save guard: could not arm; saves are NOT protected\n");
     LOG("remembered copy: name=\"%s\" model=%#018llx part=%s pieces=%d height=%.4f walk=%#010x; "
         "auto-reapply armed for this session\n", g_rem.name, (unsigned long long)g_rem.model,
         part_name(g_rem.part), g_rem.npieces, g_rem.height, g_rem.walk);
 }
 static void clear_remember(const char *why) {
+    guard_disarm();
     if (g_rem.active) LOG("remembered copy cleared: %s (was \"%s\" %s)\n", why, g_rem.name, part_name(g_rem.part));
     memset(&g_rem, 0, sizeof g_rem);
     remove(REM_FILE);
@@ -961,8 +971,188 @@ out:
     stage_free(h);
     return result;
 }
+/* ---- save guard (restored from v0.1, adapted to appearance copies) ----
+ * While a copied look is active: autosave requests are turned away (ASBLOCK byte, the game's own
+ * autosave-off path) and the four save operations are held in queue by the guard cave. When a
+ * manual save is held, restore the default protagonist pieces, release the save, wait for the
+ * queue to empty, then re-apply the remembered look. This keeps wrong-body data out of saves so
+ * copying stays possible after saving. Default pieces are persisted to original.txt. */
+#define GARM 0xEBC7FC0ull
+#define GHELD 0xEBC7FC4ull
+#define GTSC 0xEBC7FD0ull
+#define GFIRST 0xEBC7FD8ull
+#define SAVEQ_COUNT 0xC45D768ull
+#define ASBLOCK 0xC443071ull
+#define ASBLOCKF REC_DIR "/asblock.bin"
+#define ORIG_FILE REC_DIR "/original.txt"
+static const uint64_t SAVE_VT[4][2] = {{0xA5BDFE0ull, 0x698FA30ull}, {0xA5BDFA0ull, 0x698EEC0ull},
+                                       {0xA5BE0E0ull, 0x69907E0ull}, {0xA5BE120ull, 0x6990C90ull}};
+static const char *const SAVE_TAG[4] = {"ps.save0", "ps.save1", "ps.save2", "ps.save3"};
+static int g_guard_armed, g_asb_set, g_asb_pid;
+static uint32_t g_guard_held;
+static uint8_t g_asb_old;
+static uint64_t g_guard_cave;
+static uint32_t saveq_count(void) { uint32_t n = 0; rd(SAVEQ_COUNT, &n, 4); return n; }
+static int saveq_blocking(void) {
+    uint32_t n = saveq_count(), cur = 0;
+    if (!n) return 0;
+    rd(0xC45D764ull, &cur, 4);
+    for (uint32_t k = 1; k <= n && k <= 24; k++) {
+        uint64_t op = 0, vt = 0, ctx = 0; uint32_t sel = 99;
+        if (rd(0xC45D6A0ull + 8ull * ((cur + k) % 24), &op, 8) || !op || rd(op, &vt, 8)) return 1;
+        if (vt == 0xA5BE0E0ull && !rd(op + 0x14, &sel, 4) && sel < 4 &&
+            !rd(0xA2D2EE0ull + 8ull * sel, &ctx, 8) && ctx && ctx != 0xC442D28ull) continue;
+        return 1;
+    }
+    return 0;
+}
+static void asblock_on(void) {
+    uint8_t v = 0, one = 1;
+    if (g_asb_pid != pid) { g_asb_set = 0; g_asb_pid = pid; }
+    if (rd(ASBLOCK, &v, 1)) return;
+    if (!g_asb_set) {
+        uint64_t b[2]; FILE *f = fopen(ASBLOCKF, "rb");
+        if (f && fread(b, 8, 2, f) == 2 && b[0] == (uint64_t)pid) g_asb_old = (uint8_t)b[1];
+        else { g_asb_old = v; f = fopen(ASBLOCKF, "wb"); if (f) { uint64_t w[2] = {(uint64_t)pid, v}; fwrite(w, 8, 2, f); } }
+        if (f) fclose(f);
+        g_asb_set = 1;
+        LOG("save guard: autosave requests turned away (byte was %u)\n", g_asb_old);
+    }
+    if (v != 1) wr(ASBLOCK, &one, 1);
+}
+static void asblock_off(void) {
+    uint8_t v = 0;
+    if (g_asb_pid != pid) { g_asb_set = 0; g_asb_pid = pid; }
+    if (!g_asb_set) return;
+    if (!rd(ASBLOCK, &v, 1) && v == 1 && g_asb_old != 1) wr(ASBLOCK, &g_asb_old, 1);
+    g_asb_set = 0; remove(ASBLOCKF);
+    LOG("save guard: autosave requests accepted again\n");
+}
+static void guard_beat(void) { uint64_t t = __builtin_ia32_rdtsc(); wr(GTSC, &t, 8); }
+static int save_vt_set(int i, uint64_t from, uint64_t to) {
+    int st = fb_rodata_write(SAVE_TAG[i], SAVE_VT[i][0] + 0x10, &to, &from, 8);
+    if (st != PH_CODE_OK) LOG("save guard: vtable %d not written (%s)\n", i, fb_code_err(st));
+    return st == PH_CODE_OK ? 0 : -1;
+}
+static void guard_disarm(void) {
+    uint32_t z = 0; wr(GARM, &z, 4);
+    if (g_guard_armed) {
+        for (int i = 0; i < 4; i++) if (g_guard_cave) save_vt_set(i, g_guard_cave, SAVE_VT[i][1]);
+        LOG("save guard: off\n");
+    }
+    g_guard_armed = 0;
+    asblock_off();
+}
+static int guard_arm(void) {
+    if (g_guard_armed) { guard_beat(); asblock_on(); return 0; }
+    for (int k = 0; k < 40 && saveq_blocking(); k++) msleep(250);
+    if (saveq_blocking()) { LOG("save guard: save in progress, not arming\n"); return -1; }
+    g_guard_cave = cave_place("ps.guard2", guard_bin_len, 0);
+    if (cave_put("guard", g_guard_cave, guard_bin, guard_bin_len, NULL, 0)) return -1;
+    for (int i = 0; i < 4; i++)
+        if (save_vt_set(i, SAVE_VT[i][1], g_guard_cave)) { guard_disarm(); return -1; }
+    guard_beat();
+    uint64_t z0 = 0; wr(GFIRST, &z0, 8);
+    uint32_t one = 1; wr(GARM, &one, 4); rd(GHELD, &g_guard_held, 4);
+    g_guard_armed = 1;
+    asblock_on();
+    LOG("save guard: on (autosave blocked, manual save restores default look first)\n");
+    return 0;
+}
+/* persist the default protagonist pieces before the first edit */
+static void save_original_pieces(struct ped player) {
+    static uint32_t cs[128]; static uint64_t ps[128];
+    int n = pieces(player.ent, cs, ps, 128);
+    if (n < 0) return;
+    FILE *f = fopen(ORIG_FILE ".new", "w");
+    if (!f) return;
+    fprintf(f, "version=1\npid=%d\nstart=%llu\npieces=%d\n", pid, (unsigned long long)game_start, n);
+    for (int i = 0; i < n; i++)
+        fprintf(f, "piece cat=%u item=%u variant=%u pair=%llu\n", cs[i], (uint32_t)ps[i],
+                (uint32_t)(ps[i] >> 32), (unsigned long long)ps[i]);
+    if (fclose(f) || rename(ORIG_FILE ".new", ORIG_FILE)) remove(ORIG_FILE ".new");
+    else LOG("save guard: default pieces persisted (%d)\n", n);
+}
+static int restore_original_pieces(struct ped player, const uint64_t P[2]) {
+    static uint32_t cs[128]; static uint64_t ps[128];
+    int n = 0;
+    FILE *f = fopen(ORIG_FILE, "r");
+    if (!f) return -1;
+    char line[256];
+    while (fgets(line, sizeof line, f) && n < 128) {
+        unsigned long long pair; unsigned cat;
+        if (sscanf(line, "piece cat=%u item=%*u variant=%*u pair=%llu", &cat, &pair) == 2) {
+            cs[n] = cat; ps[n] = pair; n++;
+        }
+    }
+    fclose(f);
+    if (!n) return -1;
+    static uint32_t pc[128]; static uint64_t pp[128];
+    int np = pieces(player.ent, pc, pp, 128);
+    if (np < 0) return -1;
+    uint32_t h = stage_player(P);
+    if (h == NOSTAGE) return -1;
+    uint64_t args[2] = {h}, o[3], q[2];
+    int result = -1;
+    for (int i = 0; i < np; i++) {
+        args[1] = (uint32_t)pp[i];
+        if (nc("stage remove", H_STAGE_RM, 2, args, o) || !(o[0] & 0xff)) goto out;
+    }
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < n; i++) {
+            if ((part_of(cs[i], 1) == PART_HEAD) != (pass == 0)) continue;
+            args[1] = ps[i];
+            if (nc("stage add", H_STAGE_ADD, 2, args, o) || !(o[0] & 0xff)) goto out;
+        }
+    if (finalize(h, q)) goto out;
+    {
+        struct recovery r;
+        if (load_record(&r)) goto out;
+        r.player = player;
+        result = apply(&r, P, q);
+    }
+out:
+    stage_free(h);
+    LOG("save guard: restore default pieces %s\n", result ? "failed" : "done");
+    return result;
+}
+
+static void guard_handle_held(struct ped player) {
+    uint32_t held = 0;
+    if (!g_guard_armed || rd(GHELD, &held, 4) || held == g_guard_held) return;
+    g_guard_held = held;
+    LOG("save guard: manual save held; restoring default look for the save\n");
+    uint64_t P[2];
+    struct recovery r;
+    int restored = -1;
+    if (!player_ref(P) && still_player(player, P)) {
+        if (!load_record(&r) && same_ped(r.player, player) && r.original != NOSTAGE) {
+            uint64_t q[2];
+            if (!stage_request(r.original, q)) restored = apply(&r, P, q);
+            if (!restored && r.height) set_scale(player, P, r.height, 1);
+            if (!restored && r.walk) walk_reset(&r, P);
+        }
+        if (restored) restored = restore_original_pieces(player, P);
+    }
+    LOG("save guard: default look %s; releasing save\n", restored ? "NOT restored" : "restored");
+    uint32_t z = 0; wr(GARM, &z, 4);
+    for (int k = 0; k < 80 && saveq_count(); k++) msleep(250);
+    LOG("save guard: save queue %s; re-applying remembered look\n", saveq_count() ? "still busy" : "empty");
+    if (g_rem.active && same_ped(g_rem.player, player)) {
+        int rc = reapply_remembered(player);
+        if (g_rem.part == PART_WHOLE || g_rem.part == PART_NONHEAD || g_rem.part == PART_HEAD || g_rem.part == PART_BODY) {
+            /* height/walk copied separately stay; whole look also restores donor height/walk if captured */
+        }
+        LOG("save guard: re-apply after save %s\n", rc ? "failed" : "done");
+    }
+    guard_beat();
+    uint64_t z0 = 0; wr(GFIRST, &z0, 8);
+    uint32_t one = 1; wr(GARM, &one, 4); rd(GHELD, &g_guard_held, 4);
+    asblock_on();
+}
 static void maybe_reapply(struct ped player) {
     if (!g_rem.active) return;
+    if (g_guard_armed) { guard_beat(); asblock_on(); guard_handle_held(player); }
     if (g_rem.pid != pid || g_rem.start != game_start || !same_ped(g_rem.player, player)) {
         LOG("remembered copy not auto-applied: game session or player changed (\"%s\" %s)\n",
             g_rem.name, part_name(g_rem.part));
@@ -985,6 +1175,7 @@ static void maybe_reapply(struct ped player) {
         g_rem.name, part_name(g_rem.part), g_rem.attempts);
     int rc = reapply_remembered(player);
     LOG("auto-reapply %s for \"%s\" %s\n", rc ? "failed" : "done", g_rem.name, part_name(g_rem.part));
+    if (!rc) g_rem.attempts = 0;
     snprintf(g_msg, sizeof g_msg, "%s", saved_msg);
     g_rem.stable = 0;
 }
@@ -1105,9 +1296,20 @@ int core_do(const struct action *a) {
     LOG("action %d %s: %s\n", a->kind, rc ? "failed" : "done", g_msg);
     return rc;
 }
+/* background tick (worker thread, ~1 s): guard heartbeat, held-save handling, armour re-apply,
+ * even with the phone closed. User accepts re-scanning after a reload, so a changed player
+ * entity simply clears the remembered look via maybe_reapply. */
+void core_tick(void) {
+    if (!g_rem.active) return;
+    if (!ready()) return;
+    uint64_t pl = player_ent(); uint32_t h; struct ped player;
+    if (!pl || rd(pl + 0x9c, &h, 4) || resolve(h, &player) != 1 || player.ent != pl) return;
+    if (!protagonist(player)) return;
+    maybe_reapply(player);
+}
 void core_init(FILE *log) {
     g = log;
     LOG("Appearance only. Stand-ins unavailable, saving untouched.\n");
-    LOG("Fork build: wrapped names, donor log export, stale-recovery unlock, remembered auto-reapply.\n");
+    LOG("Fork build: wrapped names, donor log export, stale-recovery unlock, remembered auto-reapply, save guard.\n");
     load_remembered();
 }
