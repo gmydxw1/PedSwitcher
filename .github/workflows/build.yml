@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hadobedo/FruitBasket
-          ref: v0.2.5
+          ref: v0.2.9
           path: fruitbasket
       - name: Tools
         run: sudo apt-get update -q && sudo apt-get install -yq clang lld llvm python3-numpy python3-pil
