@@ -18,6 +18,7 @@
 /* outfit natives (headswap.md) */
 #define STAGE(h) (0xB506570ull + 0x80ull * ((h) & 0xffff))
 #define NOSTAGE 0xffffffffu
+#define POLL_MS 50   /* how often a wait checks the game again: a step ends within a frame or two of the game finishing it */
 
 /* head and face categories (Leonida's labels, headswap.md); everything else counts as body and clothes */
 static const uint32_t HEAD_CATS[] = {0x378AD10C, 0x84533F51, 0x864B03AE, 0x83BC550A, 0x7C50AD43, 0xBC5D1108, 0x44D2709F,
@@ -299,7 +300,7 @@ static int cleanup(struct recovery *r) {
         uint64_t a = delete_ref(), o[3];
         if (!d->verified || !a || !owned(d) || wr(a, d->ref, sizeof d->ref) || !other(d->ped) ||
             nc("DELETE_PED", H_DELETE_PED, 1, &a, o)) goto unresolved;
-        for (int k = 0; k < 8 && alive == 1; k++) { msleep(125); alive = resolve(d->ped.handle, &p); }
+        for (int k = 0; k < 20 && alive == 1; k++) { msleep(POLL_MS); alive = resolve(d->ped.handle, &p); }
     }
     if (alive != 0) goto unresolved;
     LOG("donor %#x gone\n", d->ped.handle);
@@ -387,10 +388,10 @@ static int spawn_model(struct recovery *r, int i, struct ped player, const uint6
     if (!M.cave && model_key(M.id, &M.key)) return -1;
     if (model_req(&M, 0, o)) return -1;
     int result = -1, loaded = 0;
-    for (int k = 0; k < 30; k++) {
+    for (int k = 0; k < 15000 / POLL_MS; k++) {
         if (model_req(&M, 1, o)) break;
         if (o[0] & 0xff) { loaded = 1; break; }
-        msleep(500);
+        msleep(POLL_MS);
     }
     uint64_t arch = loaded ? archetype(idx) : 0;
     if (!arch || !protagonist(player) || ent_pos(player.ent, pos) || nc("heading", H_HEADING, 2, P, o)) goto release;
@@ -404,7 +405,7 @@ static int spawn_model(struct recovery *r, int i, struct ped player, const uint6
     if (nc("spawn", g_cave, 4, args, o)) goto release;
     d.ticket = (uint32_t)o[2];
     if (!d.ticket || d.ticket == UINT32_MAX) goto release;
-    for (int k = 0; k < 40; k++) {
+    for (int k = 0; k < 10000 / POLL_MS; k++) {
         int done = spawned_ped(arch, before, nb, at, &d.ped);
         if (done < 0) break;
         if (done > 0) {
@@ -420,7 +421,7 @@ static int spawn_model(struct recovery *r, int i, struct ped player, const uint6
             result = 0;
             goto release;
         }
-        msleep(250);
+        msleep(POLL_MS);
     }
     LOG("spawn ticket %#x: new ped not found, leaving peds alone\n", d.ticket);
 release:
@@ -514,10 +515,10 @@ static int finalize(uint32_t h, uint64_t q[2]) {
 }
 static int look_ready(const uint64_t q[2]) {
     uint64_t o[3];
-    for (int k = 0; k < 60; k++) {
+    for (int k = 0; k < 15000 / POLL_MS; k++) {
         if (nc("look ready?", H_LOOK_READY, 2, q, o)) return -1;
         if (o[0] & 0xff) return 0;
-        msleep(250);
+        msleep(POLL_MS);
     }
     return -1;
 }
@@ -538,14 +539,14 @@ static int apply(struct recovery *r, const uint64_t P[2], const uint64_t q[2]) {
         say("Couldn't apply the look");
         return -1;
     }
-    for (int k = 0; k < 20; k++) {
+    for (int k = 0; k < 5000 / POLL_MS; k++) {
         uint64_t K; uint32_t T;
         if (!protagonist(r->player)) break;
         if (!look_req(r->player.ent, &K, &T) && K == q[0] && T == q[1] && still_player(r->player, P)) {
             LOG("look verified %#llx/%#x\n", (unsigned long long)K, T);
             return 0;
         }
-        msleep(250);
+        msleep(POLL_MS);
     }
     say("Couldn't verify the look. Use Back to my own look to retry.");
     return -1;
@@ -644,9 +645,9 @@ static int set_scale(struct ped p, const uint64_t P[2], float want, int restorin
     uint64_t a[3] = {P[0], P[1], (uint64_t)code};
     g_edit_sent = 1;
     if (nc("height preset", H_HEIGHT_PRESET, 3, a, o) || !(o[0] & 0xff)) { say("The game refused that height"); return -1; }
-    for (int k = 0; k < 20 && protagonist(p); k++) {
+    for (int k = 0; k < 2000 / POLL_MS && protagonist(p); k++) {
         if (base_scale(p.ent) == got) { LOG("height verified %.3f\n", got); return 0; }
-        msleep(100);
+        msleep(POLL_MS);
     }
     say("Couldn't verify the height");
     return -1;
@@ -708,8 +709,8 @@ static int set_walk(struct ped p, const uint64_t P[2], uint32_t k) {
     if ((g_walk_same = was == k)) return 0;
     g_edit_sent = 1;
     if (wr(C + LOCO_WANT, &k, 4)) { say("Couldn't change the walk"); return -1; }
-    for (int i = 0; i < 20 && protagonist(p); i++) {
-        msleep(100);
+    for (int i = 0; i < 2000 / POLL_MS && protagonist(p); i++) {
+        msleep(POLL_MS);
         if (walk_of(p) == k && still_player(p, P)) {
             LOG("walk %#x -> %#x verified\n", was, k);
             return 0;
@@ -757,11 +758,11 @@ static int copy(struct recovery *r, const struct action *a, const uint64_t P[2])
             return -1;
         }
         d = r->donor.ped;
-        for (int k = 0; k < 40 && other(d); k++) {
+        for (int k = 0; k < 10000 / POLL_MS && other(d); k++) {
             uint64_t K; uint32_t T;
             if (a->part == PART_HEIGHT ? base_scale(d.ent) > 0 : a->part == PART_WALK ? walk_of(d) != 0 :
                 !look_req(d.ent, &K, &T)) break;
-            msleep(250);
+            msleep(POLL_MS);
         }
     }
     float x[3], y[3];
