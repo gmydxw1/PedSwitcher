@@ -1,5 +1,6 @@
 // PedSwitcher. The worker makes all game calls, the phone thread renders and queues actions.
 #include <pthread.h>
+#include <time.h>
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -61,7 +62,14 @@ static void *worker(void *u) {
     (void)u;
     pthread_mutex_lock(&g_mu);
     for (;;) {
-        while (!g_stop && !g_pending && !g_refresh) pthread_cond_wait(&g_cv, &g_mu);
+        while (!g_stop && !g_pending && !g_refresh) {
+            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
+            if (pthread_cond_timedwait(&g_cv, &g_mu, &ts) != 0 && !g_stop && !g_pending && !g_refresh) {
+                pthread_mutex_unlock(&g_mu);
+                core_tick(); /* save guard heartbeat + armour re-apply, phone closed too */
+                pthread_mutex_lock(&g_mu);
+            }
+        }
         if (g_stop && !g_pending) break;
         int run = g_pending;
         struct action job = g_job;
