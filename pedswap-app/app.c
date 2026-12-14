@@ -21,6 +21,18 @@ static char g_playing[64] = "-", g_note[256] = " ";
 static struct nearby g_near[16];
 static int g_nnear, g_matches = 1;
 
+/* Long ped names used to run left over the row label. Break before "(F, young)" (or near the middle)
+ * so the whole name stays on its own two lines in the phone UI. */
+static void wrap_name(char *dst, size_t size, const char *src) {
+    const char *br = strstr(src, " (");
+    if (!br && strlen(src) > 24) {
+        const char *mid = src + strlen(src) / 2;
+        br = strchr(mid, ' ');
+        if (!br) br = strrchr(src, ' ');
+    }
+    if (!br || br == src) { snprintf(dst, size, "%s", src); return; }
+    snprintf(dst, size, "%.*s~n~%s", (int)(br - src), src, br + 1);
+}
 static void note_locked(const char *s) { snprintf(g_note, sizeof g_note, "%s", s); g_dirty = 1; }
 static void set_note(const char *s) { pthread_mutex_lock(&g_mu); note_locked(s); pthread_mutex_unlock(&g_mu); }
 static void dirty(void) { pthread_mutex_lock(&g_mu); g_dirty = 1; pthread_mutex_unlock(&g_mu); }
@@ -101,19 +113,22 @@ static void render_list(void) {
     char l[32]; snprintf(l, sizeof l, LA "%c" RA, letter_of(g_top)); phone_text(1, l);
     char r[128]; snprintf(r, sizeof r, "%d-%d of %d.  Left / Right: more (hold: faster).  Cross: pick.", g_top + 1, g_top + ROWS < n ? g_top + ROWS : n, n);
     phone_text(3, r);
-    char v[96]; snprintf(v, sizeof v, "%s" LA "%s" RA, g_near_mode && g_src >= 0 ? "\xe2\x9c\x93 " : "",
-                         g_src >= 0 ? g_near[g_src].label : g_nnear ? g_near[0].label : "nobody nearby");
+    char raw[128], wrapped[160], v[192];
+    snprintf(raw, sizeof raw, "%s", g_src >= 0 ? g_near[g_src].label : g_nnear ? g_near[0].label : "nobody nearby");
+    wrap_name(wrapped, sizeof wrapped, raw);
+    snprintf(v, sizeof v, "%s" LA "%s" RA, g_near_mode && g_src >= 0 ? "\xe2\x9c\x93 " : "", wrapped);
     phone_text(5, v);
 }
 static void render(void) {
-    char v[96];
+    char raw[128], v[192];
     phone_int(0, is_list(g_page));
     if (is_list(g_page)) { render_list(); return; }
     if (g_page == 0) {
         snprintf(v, sizeof v, "Playing as %s", g_playing); phone_text(0, v);
     } else if (g_page == 1) {
-        if (g_near_mode) snprintf(v, sizeof v, "%s", g_src >= 0 ? g_near[g_src].label : "Pick someone nearby");
-        else snprintf(v, sizeof v, "%s", core_ped_name(g_pick));
+        if (g_near_mode) snprintf(raw, sizeof raw, "%s", g_src >= 0 ? g_near[g_src].label : "Pick someone nearby");
+        else snprintf(raw, sizeof raw, "%s", core_ped_name(g_pick));
+        wrap_name(v, sizeof v, raw);
         phone_text(4, v);
     }
     phone_text(2, g_note);
@@ -221,7 +236,16 @@ void app_event(int ev) {
         g_job.kind = ev == EV_PEDSWAP_RESET ? CORE_RESET : ev == EV_PEDSWAP_CLEANUP ? CORE_CLEANUP :
                      g_near_mode ? CORE_COPYNEAR : CORE_COPYPED;
         g_job.index = g_pick; g_job.part = part;
-        if (g_job.kind == CORE_COPYNEAR) g_job.donor = g_near[g_src].ped;
+        if (g_job.kind == CORE_COPYNEAR) {
+            g_job.donor = g_near[g_src].ped;
+            snprintf(g_job.donor_name, sizeof g_job.donor_name, "%s", g_near[g_src].name);
+            g_job.donor_index = g_near[g_src].index;
+            g_job.donor_model = g_near[g_src].model;
+        } else if (g_job.kind == CORE_COPYPED) {
+            snprintf(g_job.donor_name, sizeof g_job.donor_name, "%s", core_ped_name(g_pick));
+            g_job.donor_index = g_pick;
+            g_job.donor_model = core_ped_model(g_pick);
+        }
         g_pending = g_busy = 1;
         note_locked("Working - keep the phone open...");
         pthread_cond_signal(&g_cv);
