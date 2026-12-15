@@ -73,7 +73,7 @@ static int wr(uint64_t addr, const void *buf, size_t len) {
     return 0;
 }
 int phone_native(uint64_t fn, const uint64_t *a, int argc, uint64_t o[3], unsigned flags) {
-    assert(flags == PHONE_NATIVE_WAIT(20));
+    assert(flags == PHONE_NATIVE_WAIT(20) || flags == (PHONE_NATIVE_WAIT(20) | PHONE_NATIVE_ANY_TIME));
     if (native_status) return native_status;
     memset(o, 0, 24);
     if (fn == refuse && (fn != 9 || a[1] == 1)) return 0;

@@ -942,8 +942,12 @@ static int rem_mismatch(struct ped player) {
 static int reapply_remembered(struct ped player) {
     struct recovery r;
     uint64_t P[2];
-    if (load_record(&r) || !same_ped(r.player, player) || player_ref(P) || !still_player(player, P)) {
+    if (load_record(&r) || !same_ped(r.player, player)) {
         LOG("auto-reapply skipped: recovery record does not match current player\n");
+        return -1;
+    }
+    if (player_ref(P) || !still_player(player, P)) {
+        LOG("auto-reapply skipped: player ref unavailable (native timeout?)\n");
         return -1;
     }
     if (g_rem.part == PART_HEIGHT) return set_scale(player, P, g_rem.height, 0);
@@ -958,18 +962,37 @@ static int reapply_remembered(struct ped player) {
     int changed = 0, result = -1;
     for (int i = 0; i < np; i++)
         if (is_armour(pc[i])) LOG("auto-reapply: keeping armour piece cat=%#010x item=%#010x variant=%#010x\n", pc[i], (uint32_t)pp[i], (uint32_t)(pp[i] >> 32));
+    /* Only touch pieces that actually differ: every native call is a round trip, and
+     * pieces already correct (shared body parts) need no remove/add pair. One retry
+     * per piece; a piece that still fails is logged and skipped, not fatal. */
+    int skipped = 0;
     for (int i = 0; i < np; i++) {
         if (is_armour(pc[i]) || !rem_relevant(pc[i])) continue;
+        int keep = 0;
+        for (int k = 0; k < g_rem.npieces; k++)
+            if (g_rem.cats[k] == pc[i] && g_rem.pairs[k] == pp[i]) keep = 1;
+        if (keep) continue;
         changed = 1; args[1] = (uint32_t)pp[i];
-        if (nc("stage remove", H_STAGE_RM, 2, args, o) || !(o[0] & 0xff)) goto out;
+        if ((nc("stage remove", H_STAGE_RM, 2, args, o) || !(o[0] & 0xff)) &&
+            (nc("stage remove retry", H_STAGE_RM, 2, args, o) || !(o[0] & 0xff))) {
+            LOG("auto-reapply: remove cat=%#010x failed twice, skipping\n", pc[i]); skipped++;
+        }
     }
     for (int pass = 0; pass < 2; pass++)
         for (int i = 0; i < g_rem.npieces; i++) {
             if (!rem_relevant(g_rem.cats[i])) continue;
             if ((part_of(g_rem.cats[i], 1) == PART_HEAD) != (pass == 0)) continue;
+            int have = 0;
+            for (int k = 0; k < np; k++)
+                if (pc[k] == g_rem.cats[i] && pp[k] == g_rem.pairs[i]) have = 1;
+            if (have) continue;
             changed = 1; args[1] = g_rem.pairs[i];
-            if (nc("stage add", H_STAGE_ADD, 2, args, o) || !(o[0] & 0xff)) goto out;
+            if ((nc("stage add", H_STAGE_ADD, 2, args, o) || !(o[0] & 0xff)) &&
+                (nc("stage add retry", H_STAGE_ADD, 2, args, o) || !(o[0] & 0xff))) {
+                LOG("auto-reapply: add cat=%#010x failed twice, skipping\n", g_rem.cats[i]); skipped++;
+            }
         }
+    if (skipped) LOG("auto-reapply: %d piece(s) skipped after retries\n", skipped);
     if (!changed || finalize(h, q)) goto out;
     result = apply(&r, P, q);
     if (!result && has_head_piece(player.ent) != 1) {
@@ -1163,7 +1186,7 @@ static void guard_handle_held(struct ped player) {
     uint32_t one = 1; wr(GARM, &one, 4); rd(GHELD, &g_guard_held, 4);
     asblock_on();
 }
-static void maybe_reapply(struct ped player) {
+static void maybe_reapply_inner(struct ped player) {
     if (!g_rem.active) return;
     if (g_guard_armed) { guard_beat(); asblock_on(); guard_handle_held(player); }
     if (g_rem.pid != pid || g_rem.start != game_start) {
@@ -1215,6 +1238,11 @@ static void maybe_reapply(struct ped player) {
     if (!rc) g_rem.attempts = 0;
     snprintf(g_msg, sizeof g_msg, "%s", saved_msg);
     g_rem.stable = 0;
+}
+static void maybe_reapply(struct ped player) {
+    g_nc_anytime = 1;
+    maybe_reapply_inner(player);
+    g_nc_anytime = 0;
 }
 
 static int copy(struct recovery *r, const struct action *a, const uint64_t P[2]) {

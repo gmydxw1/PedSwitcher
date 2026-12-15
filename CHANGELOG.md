@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.9
+
+- Fork fix: background auto-reapply (armour/clothes reset) and the save guard now make native calls with PHONE_NATIVE_ANY_TIME. Without it calls only ran while the phone was out, so with the phone closed each stage remove waited and timed out after 20 s and the copied head/body never came back (real-device log 2026-12-16). Manual copies still run on the phone script for donor ownership.
+- Re-apply only removes/adds pieces that actually differ, retries a failed piece once, then logs and skips it instead of aborting the whole look
+- Version label fixed: the 0.1.8 build still showed 0.1.7 in the log and app info
+
 ## 0.1.7
 
 - Fork build (gmydxw1): long nearby names wrap onto two lines instead of overlapping the row label

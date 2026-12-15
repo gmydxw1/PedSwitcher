@@ -48,10 +48,16 @@ static int resolve_game(void) {
     return 1;
 }
 
-/* All calls run on the phone script, including the donor ownership checks. */
+/* Manual copies run on the phone script (donor spawn/claim ownership belongs to it).
+ * Background work (armour re-apply, save guard) runs with the phone closed: without
+ * PHONE_NATIVE_ANY_TIME those calls wait for the phone to come out and time out after
+ * 20 s each, so a 40+ piece re-apply never finishes. g_nc_anytime is set only around
+ * background operations on the single worker thread. */
+static int g_nc_anytime;
 static int nc(const char *name, uint64_t fn, int argc, const uint64_t *args, uint64_t ret[3]) {
 #ifdef PEDCORE_LIB
-    int st = phone_game_pid() == pid ? phone_native(fn, args, argc, ret, PHONE_NATIVE_WAIT(20)) : PHONE_NATIVE_NOGAME;
+    unsigned flags = PHONE_NATIVE_WAIT(20) | (g_nc_anytime ? PHONE_NATIVE_ANY_TIME : 0);
+    int st = phone_game_pid() == pid ? phone_native(fn, args, argc, ret, flags) : PHONE_NATIVE_NOGAME;
     if (st && !g_native_error) g_native_error = st;
 #else
     int st = fb_native(fn, args, argc, ret, PH_NATIVE_WAIT(20));

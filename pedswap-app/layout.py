@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(FB, 'apps'))
 from author import ABOUT, CREDITS
 
 app = App(name='PedSwitcher', slug='pedswap', glyph='APP_ICON_CONTACTS_SMALL', icon=os.path.join(os.path.dirname(__file__), 'icon.png'),
-          about=ABOUT, credits=CREDITS, version='0.1.7', changes="Fork: wrapped long names, donor log export, stale-recovery unlock, remembered look auto-reapply after armour/clothes resets, whole look built piece by piece with head check.",
+          about=ABOUT, credits=CREDITS, version='0.1.9', changes="Fork 0.1.9: background auto-reapply now runs with the phone closed (PHONE_NATIVE_ANY_TIME); only differing pieces are re-staged, with one retry each. 0.1.8 shipped labelled 0.1.7.",
           game='01.002.001',
           requires=[('FruitBasket 0.2.9 or newer', 'github.com/hadobedo/FruitBasket')],
           description="Copy another ped's look onto Jason or Lucia", **look.app_args())
